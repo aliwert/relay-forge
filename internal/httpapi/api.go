@@ -1,0 +1,105 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/aliwert/relay-forge/internal/auth"
+	"github.com/aliwert/relay-forge/internal/endpoints"
+	"github.com/aliwert/relay-forge/internal/tenants"
+)
+
+type TenantService interface {
+	Create(ctx context.Context, name string) (tenants.Tenant, auth.CreatedKey, error)
+}
+
+type EndpointService interface {
+	Create(ctx context.Context, tenantID string, input endpoints.CreateInput) (endpoints.CreatedEndpoint, error)
+	List(ctx context.Context, tenantID string) ([]endpoints.Endpoint, error)
+	Get(ctx context.Context, tenantID, id string) (endpoints.Endpoint, error)
+	Update(ctx context.Context, tenantID, id string, patch endpoints.PatchInput) (endpoints.Endpoint, error)
+	Delete(ctx context.Context, tenantID, id string) error
+}
+
+type API struct {
+	logger         *slog.Logger
+	tenants        TenantService
+	keys           *auth.Service
+	endpoints      EndpointService
+	bootstrapToken string
+	maxBodyBytes   int64
+}
+
+func NewAPI(logger *slog.Logger, tenantService TenantService, keys *auth.Service, endpointService EndpointService, bootstrapToken string, maxBodyBytes int64) *API {
+	return &API{
+		logger:         logger,
+		tenants:        tenantService,
+		keys:           keys,
+		endpoints:      endpointService,
+		bootstrapToken: bootstrapToken,
+		maxBodyBytes:   maxBodyBytes,
+	}
+}
+
+func (a *API) Handler() http.Handler {
+	public := http.NewServeMux()
+	public.HandleFunc("POST /v1/tenants", a.createTenant)
+
+	protected := http.NewServeMux()
+	protected.HandleFunc("POST /v1/api-keys", a.createKey)
+	protected.HandleFunc("POST /v1/api-keys/{id}/revoke", a.revokeKey)
+	protected.HandleFunc("POST /v1/endpoints", a.createEndpoint)
+	protected.HandleFunc("GET /v1/endpoints", a.listEndpoints)
+	protected.HandleFunc("GET /v1/endpoints/{id}", a.getEndpoint)
+	protected.HandleFunc("PATCH /v1/endpoints/{id}", a.patchEndpoint)
+	protected.HandleFunc("DELETE /v1/endpoints/{id}", a.deleteEndpoint)
+
+	handler := http.NewServeMux()
+	handler.Handle("/v1/tenants", public)
+	handler.Handle("/v1/", a.authenticate(protected))
+	return handler
+}
+
+func (a *API) authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := auth.BearerToken(r.Header.Get("Authorization"))
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid credentials.")
+			return
+		}
+		principal, err := a.keys.Authenticate(r.Context(), token)
+		if err != nil {
+			if errors.Is(err, auth.ErrInvalidCredentials) {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid credentials.")
+				return
+			}
+			internalError(a.logger, w, "authenticate request", err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), principal)))
+	})
+}
+
+func (a *API) tenantID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid credentials.")
+		return "", false
+	}
+	return principal.TenantID, true
+}
+
+func (a *API) authorizeBootstrap(w http.ResponseWriter, r *http.Request) bool {
+	if a.bootstrapToken == "" {
+		return true
+	}
+	token, ok := auth.BearerValue(r.Header.Get("Authorization"))
+	if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(a.bootstrapToken)) != 1 {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid credentials.")
+		return false
+	}
+	return true
+}

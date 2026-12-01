@@ -1,0 +1,185 @@
+package endpoints
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"time"
+)
+
+var (
+	ErrNotFound     = errors.New("endpoint not found")
+	ErrLimitReached = errors.New("endpoint limit reached")
+)
+
+const (
+	StatusActive   = "active"
+	StatusDisabled = "disabled"
+	secretBytes    = 32
+)
+
+type Endpoint struct {
+	ID          string
+	TenantID    string
+	URL         string
+	Description string
+	EventTypes  []string
+	Status      string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type CreatedEndpoint struct {
+	Endpoint
+	SigningSecret string
+}
+
+type CreateInput struct {
+	URL         string
+	Description string
+	EventTypes  []string
+}
+
+type PatchInput struct {
+	URL         *string
+	Description *string
+	EventTypes  *[]string
+	Status      *string
+}
+
+type Store interface {
+	CreateEndpoint(ctx context.Context, endpoint Endpoint, ciphertext []byte) (Endpoint, error)
+	ListEndpoints(ctx context.Context, tenantID string) ([]Endpoint, error)
+	GetEndpoint(ctx context.Context, tenantID, id string) (Endpoint, error)
+	UpdateEndpoint(ctx context.Context, tenantID, id string, patch PatchInput, now time.Time) (Endpoint, error)
+	DeleteEndpoint(ctx context.Context, tenantID, id string, now time.Time) (bool, error)
+	CountActiveEndpoints(ctx context.Context, tenantID string) (int, error)
+}
+
+type Service struct {
+	store        Store
+	box          *SecretBox
+	maxEndpoints int
+	now          func() time.Time
+}
+
+func NewService(store Store, box *SecretBox, maxEndpoints int) *Service {
+	return &Service{store: store, box: box, maxEndpoints: maxEndpoints, now: time.Now}
+}
+
+func (s *Service) Create(ctx context.Context, tenantID string, input CreateInput) (CreatedEndpoint, error) {
+	url, err := ValidateURL(input.URL)
+	if err != nil {
+		return CreatedEndpoint{}, err
+	}
+	description, err := ValidateDescription(input.Description)
+	if err != nil {
+		return CreatedEndpoint{}, err
+	}
+	eventTypes, err := ValidateEventTypes(input.EventTypes)
+	if err != nil {
+		return CreatedEndpoint{}, err
+	}
+
+	count, err := s.store.CountActiveEndpoints(ctx, tenantID)
+	if err != nil {
+		return CreatedEndpoint{}, fmt.Errorf("count endpoints: %w", err)
+	}
+	if count >= s.maxEndpoints {
+		return CreatedEndpoint{}, ErrLimitReached
+	}
+
+	secret, err := generateSecret()
+	if err != nil {
+		return CreatedEndpoint{}, fmt.Errorf("generate signing secret: %w", err)
+	}
+	ciphertext, err := s.box.Encrypt(secret)
+	if err != nil {
+		return CreatedEndpoint{}, fmt.Errorf("encrypt signing secret: %w", err)
+	}
+
+	now := s.now().UTC()
+	created, err := s.store.CreateEndpoint(ctx, Endpoint{
+		TenantID:    tenantID,
+		URL:         url,
+		Description: description,
+		EventTypes:  eventTypes,
+		Status:      StatusActive,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}, ciphertext)
+	if err != nil {
+		return CreatedEndpoint{}, fmt.Errorf("create endpoint: %w", err)
+	}
+	return CreatedEndpoint{Endpoint: created, SigningSecret: secret}, nil
+}
+
+func (s *Service) List(ctx context.Context, tenantID string) ([]Endpoint, error) {
+	endpoints, err := s.store.ListEndpoints(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("list endpoints: %w", err)
+	}
+	return endpoints, nil
+}
+
+func (s *Service) Get(ctx context.Context, tenantID, id string) (Endpoint, error) {
+	endpoint, err := s.store.GetEndpoint(ctx, tenantID, id)
+	if err != nil {
+		return Endpoint{}, fmt.Errorf("get endpoint: %w", err)
+	}
+	return endpoint, nil
+}
+
+func (s *Service) Update(ctx context.Context, tenantID, id string, patch PatchInput) (Endpoint, error) {
+	if patch.URL != nil {
+		url, err := ValidateURL(*patch.URL)
+		if err != nil {
+			return Endpoint{}, err
+		}
+		*patch.URL = url
+	}
+	if patch.Description != nil {
+		description, err := ValidateDescription(*patch.Description)
+		if err != nil {
+			return Endpoint{}, err
+		}
+		*patch.Description = description
+	}
+	if patch.EventTypes != nil {
+		eventTypes, err := ValidateEventTypes(*patch.EventTypes)
+		if err != nil {
+			return Endpoint{}, err
+		}
+		*patch.EventTypes = eventTypes
+	}
+	if patch.Status != nil && !ValidStatus(*patch.Status) {
+		return Endpoint{}, ErrInvalidStatus
+	}
+
+	updated, err := s.store.UpdateEndpoint(ctx, tenantID, id, patch, s.now().UTC())
+	if err != nil {
+		return Endpoint{}, fmt.Errorf("update endpoint: %w", err)
+	}
+	return updated, nil
+}
+
+func (s *Service) Delete(ctx context.Context, tenantID, id string) error {
+	deleted, err := s.store.DeleteEndpoint(ctx, tenantID, id, s.now().UTC())
+	if err != nil {
+		return fmt.Errorf("delete endpoint: %w", err)
+	}
+	if !deleted {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func generateSecret() (string, error) {
+	buf := make([]byte, secretBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}

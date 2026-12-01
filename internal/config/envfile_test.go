@@ -103,6 +103,7 @@ func TestLoadEnvFileSkippedInProduction(t *testing.T) {
 
 	cfg, err := load([]string{
 		"RELAYFORGE_ENV=production",
+		"RELAYFORGE_BOOTSTRAP_TOKEN=test-bootstrap-token",
 		"RELAYFORGE_LOG_LEVEL=warn",
 		databaseURL(),
 	}, path)

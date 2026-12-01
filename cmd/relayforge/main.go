@@ -8,11 +8,14 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/aliwert/relay-forge/internal/auth"
 	"github.com/aliwert/relay-forge/internal/build"
 	"github.com/aliwert/relay-forge/internal/config"
+	"github.com/aliwert/relay-forge/internal/endpoints"
 	"github.com/aliwert/relay-forge/internal/httpapi"
 	"github.com/aliwert/relay-forge/internal/observability"
 	"github.com/aliwert/relay-forge/internal/storage/postgres"
+	"github.com/aliwert/relay-forge/internal/tenants"
 )
 
 const modeWorker = "worker"
@@ -68,7 +71,21 @@ func run(args []string) error {
 		return nil
 	}
 
-	server := httpapi.NewServer(cfg.HTTP, logger, db)
+	if len(cfg.Secrets.EncryptionKey) == 0 {
+		return errors.New("RELAYFORGE_SECRET_ENCRYPTION_KEY is required for api mode")
+	}
+	box, err := endpoints.NewSecretBox(cfg.Secrets.EncryptionKey)
+	if err != nil {
+		return fmt.Errorf("create secret box: %w", err)
+	}
+
+	store := postgres.NewStore(db.Pool())
+	keys := auth.NewService(store)
+	tenantService := tenants.NewService(store)
+	endpointService := endpoints.NewService(store, box, cfg.Limits.MaxEndpointsPerTenant)
+	api := httpapi.NewAPI(logger, tenantService, keys, endpointService, cfg.BootstrapToken, cfg.Limits.MaxEventBodyBytes)
+
+	server := httpapi.NewServer(cfg.HTTP, logger, db, api.Handler())
 	return server.Run(ctx)
 }
 
