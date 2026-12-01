@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -42,11 +43,13 @@ const (
 )
 
 type Config struct {
-	Environment string
-	Log         LogConfig
-	HTTP        HTTPConfig
-	Database    DatabaseConfig
-	Limits      Limits
+	Environment    string
+	Log            LogConfig
+	HTTP           HTTPConfig
+	Database       DatabaseConfig
+	Limits         Limits
+	Secrets        SecretsConfig
+	BootstrapToken string
 }
 
 type LogConfig struct {
@@ -78,6 +81,10 @@ type Limits struct {
 	MaxAttempts             int
 	WorkerConcurrency       int
 	MaxEndpointsPerTenant   int
+}
+
+type SecretsConfig struct {
+	EncryptionKey []byte
 }
 
 const defaultEnvFile = ".env"
@@ -172,6 +179,15 @@ func LoadFrom(environ []string) (Config, error) {
 			WorkerConcurrency:       DefaultWorkerConcurrency,
 			MaxEndpointsPerTenant:   DefaultMaxEndpointsPerTenant,
 		},
+	}
+
+	cfg.BootstrapToken = stringValue(values, "RELAYFORGE_BOOTSTRAP_TOKEN", "")
+	if raw, ok := values["RELAYFORGE_SECRET_ENCRYPTION_KEY"]; ok && strings.TrimSpace(raw) != "" {
+		decoded, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil {
+			return Config{}, errors.New("RELAYFORGE_SECRET_ENCRYPTION_KEY: invalid base64")
+		}
+		cfg.Secrets.EncryptionKey = decoded
 	}
 
 	var err error
@@ -304,6 +320,13 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.MaxEndpointsPerTenant < 1 {
 		return fmt.Errorf("RELAYFORGE_MAX_ENDPOINTS_PER_TENANT: must be at least 1")
+	}
+
+	if len(c.Secrets.EncryptionKey) != 0 && len(c.Secrets.EncryptionKey) != 32 {
+		return errors.New("RELAYFORGE_SECRET_ENCRYPTION_KEY: must decode to 32 bytes")
+	}
+	if c.Environment == EnvProduction && strings.TrimSpace(c.BootstrapToken) == "" {
+		return errors.New("RELAYFORGE_BOOTSTRAP_TOKEN: required in production")
 	}
 	return nil
 }
