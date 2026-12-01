@@ -29,13 +29,17 @@ type Server struct {
 	logger           *slog.Logger
 	shutdownTimeout  time.Duration
 	readinessTimeout time.Duration
+	api              http.Handler
 }
 
-func NewServer(cfg config.HTTPConfig, logger *slog.Logger, readiness Readiness) *Server {
+func NewServer(cfg config.HTTPConfig, logger *slog.Logger, readiness Readiness, api ...http.Handler) *Server {
 	server := &Server{
 		logger:           logger,
 		shutdownTimeout:  cfg.ShutdownTimeout,
 		readinessTimeout: cfg.ReadinessTimeout,
+	}
+	if len(api) > 0 {
+		server.api = api[0]
 	}
 	server.httpServer = &http.Server{
 		Addr:              cfg.Addr,
@@ -108,6 +112,9 @@ func (s *Server) routes(readiness Readiness) http.Handler {
 		}
 		writeHealth(w, http.StatusOK, "ok")
 	})
+	if s.api != nil {
+		mux.Handle("/v1/", s.api)
+	}
 	return mux
 }
 
