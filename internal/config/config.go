@@ -40,6 +40,8 @@ const (
 	DefaultMaxAttempts                   = 12
 	DefaultWorkerConcurrency             = 16
 	DefaultMaxEndpointsPerTenant         = 100
+	DefaultWorkerLeaseDuration           = 30 * time.Second
+	DefaultWorkerPollInterval            = 250 * time.Millisecond
 )
 
 type Config struct {
@@ -48,6 +50,7 @@ type Config struct {
 	HTTP           HTTPConfig
 	Database       DatabaseConfig
 	Limits         Limits
+	Worker         WorkerConfig
 	Secrets        SecretsConfig
 	BootstrapToken string
 }
@@ -81,6 +84,11 @@ type Limits struct {
 	MaxAttempts             int
 	WorkerConcurrency       int
 	MaxEndpointsPerTenant   int
+}
+
+type WorkerConfig struct {
+	LeaseDuration time.Duration
+	PollInterval  time.Duration
 }
 
 type SecretsConfig struct {
@@ -179,6 +187,10 @@ func LoadFrom(environ []string) (Config, error) {
 			WorkerConcurrency:       DefaultWorkerConcurrency,
 			MaxEndpointsPerTenant:   DefaultMaxEndpointsPerTenant,
 		},
+		Worker: WorkerConfig{
+			LeaseDuration: DefaultWorkerLeaseDuration,
+			PollInterval:  DefaultWorkerPollInterval,
+		},
 	}
 
 	cfg.BootstrapToken = stringValue(values, "RELAYFORGE_BOOTSTRAP_TOKEN", "")
@@ -236,6 +248,12 @@ func LoadFrom(environ []string) (Config, error) {
 	if cfg.Limits.MaxEndpointsPerTenant, err = intValue(values, "RELAYFORGE_MAX_ENDPOINTS_PER_TENANT", cfg.Limits.MaxEndpointsPerTenant); err != nil {
 		return Config{}, err
 	}
+	if cfg.Worker.LeaseDuration, err = durationValue(values, "RELAYFORGE_WORKER_LEASE_DURATION", cfg.Worker.LeaseDuration); err != nil {
+		return Config{}, err
+	}
+	if cfg.Worker.PollInterval, err = durationValue(values, "RELAYFORGE_WORKER_POLL_INTERVAL", cfg.Worker.PollInterval); err != nil {
+		return Config{}, err
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -282,6 +300,8 @@ func (c Config) Validate() error {
 		{"RELAYFORGE_READINESS_TIMEOUT", c.HTTP.ReadinessTimeout},
 		{"RELAYFORGE_DATABASE_PING_TIMEOUT", c.Database.PingTimeout},
 		{"RELAYFORGE_OUTBOUND_TIMEOUT", c.Limits.OutboundTimeout},
+		{"RELAYFORGE_WORKER_LEASE_DURATION", c.Worker.LeaseDuration},
+		{"RELAYFORGE_WORKER_POLL_INTERVAL", c.Worker.PollInterval},
 	}
 	for _, field := range positive {
 		if field.value <= 0 {
@@ -320,6 +340,9 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.MaxEndpointsPerTenant < 1 {
 		return fmt.Errorf("RELAYFORGE_MAX_ENDPOINTS_PER_TENANT: must be at least 1")
+	}
+	if c.Worker.LeaseDuration <= c.Limits.OutboundTimeout {
+		return errors.New("RELAYFORGE_WORKER_LEASE_DURATION: must exceed RELAYFORGE_OUTBOUND_TIMEOUT")
 	}
 
 	if len(c.Secrets.EncryptionKey) != 0 && len(c.Secrets.EncryptionKey) != 32 {

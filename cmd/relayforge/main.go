@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -11,12 +13,16 @@ import (
 	"github.com/aliwert/relay-forge/internal/auth"
 	"github.com/aliwert/relay-forge/internal/build"
 	"github.com/aliwert/relay-forge/internal/config"
+	"github.com/aliwert/relay-forge/internal/delivery"
 	"github.com/aliwert/relay-forge/internal/endpoints"
 	"github.com/aliwert/relay-forge/internal/events"
 	"github.com/aliwert/relay-forge/internal/httpapi"
 	"github.com/aliwert/relay-forge/internal/observability"
+	"github.com/aliwert/relay-forge/internal/outbound"
+	"github.com/aliwert/relay-forge/internal/signing"
 	"github.com/aliwert/relay-forge/internal/storage/postgres"
 	"github.com/aliwert/relay-forge/internal/tenants"
+	"github.com/aliwert/relay-forge/internal/worker"
 )
 
 const modeWorker = "worker"
@@ -38,10 +44,6 @@ func run(args []string) error {
 		fmt.Println(build.Info())
 		return nil
 	}
-	if mode == modeWorker {
-		return errors.New("worker mode is reserved for M3")
-	}
-
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
@@ -73,7 +75,7 @@ func run(args []string) error {
 	}
 
 	if len(cfg.Secrets.EncryptionKey) == 0 {
-		return errors.New("RELAYFORGE_SECRET_ENCRYPTION_KEY is required for api mode")
+		return errors.New("RELAYFORGE_SECRET_ENCRYPTION_KEY is required for api and worker modes")
 	}
 	box, err := endpoints.NewSecretBox(cfg.Secrets.EncryptionKey)
 	if err != nil {
@@ -85,10 +87,37 @@ func run(args []string) error {
 	tenantService := tenants.NewService(store)
 	endpointService := endpoints.NewService(store, box, cfg.Limits.MaxEndpointsPerTenant)
 	eventService := events.NewService(store, cfg.Limits.MaxEventBodyBytes)
-	api := httpapi.NewAPI(logger, tenantService, keys, endpointService, eventService, cfg.BootstrapToken, cfg.Limits.MaxEventBodyBytes)
+	deliveryService := delivery.NewService(store, cfg.Limits.MaxResponseExcerptBytes)
+
+	if mode == modeWorker {
+		owner, err := newOwner()
+		if err != nil {
+			return fmt.Errorf("generate worker id: %w", err)
+		}
+		sender := outbound.NewSender(cfg.Limits.OutboundTimeout, cfg.Limits.MaxResponseExcerptBytes)
+		executor := delivery.NewExecutor(box, signing.Func(signing.Sign), sender, deliveryService)
+		w, err := worker.New(deliveryService, executor, logger, owner, cfg.Limits.WorkerConcurrency,
+			cfg.Worker.LeaseDuration, cfg.Worker.PollInterval, cfg.HTTP.ShutdownTimeout)
+		if err != nil {
+			return fmt.Errorf("create worker: %w", err)
+		}
+		logger.Info("starting delivery worker", "worker_id", owner, "concurrency", cfg.Limits.WorkerConcurrency)
+		return w.Run(ctx)
+	}
+
+	api := httpapi.NewAPI(logger, tenantService, keys, endpointService, eventService, deliveryService,
+		cfg.BootstrapToken, cfg.Limits.MaxEventBodyBytes)
 
 	server := httpapi.NewServer(cfg.HTTP, logger, db, api.Handler())
 	return server.Run(ctx)
+}
+
+func newOwner() (string, error) {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return "worker-" + hex.EncodeToString(buf), nil
 }
 
 func parseMode(args []string) (string, error) {

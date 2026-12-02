@@ -15,6 +15,7 @@ import (
 
 	"github.com/aliwert/relay-forge/internal/auth"
 	"github.com/aliwert/relay-forge/internal/config"
+	"github.com/aliwert/relay-forge/internal/delivery"
 	"github.com/aliwert/relay-forge/internal/endpoints"
 	"github.com/aliwert/relay-forge/internal/events"
 	"github.com/aliwert/relay-forge/internal/observability"
@@ -62,7 +63,7 @@ func TestIntegrationM2EventRoutes(t *testing.T) {
 	maxBody := int64(1024)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	api := NewAPI(logger, tenants.NewService(store), keys, endpoints.NewService(store, box, 10),
-		events.NewService(store, maxBody), bootstrap, maxBody)
+		events.NewService(store, maxBody), delivery.NewService(store, 4096), bootstrap, maxBody)
 	server := httptest.NewServer(observability.RequestLogging(logger)(api.Handler()))
 	defer server.Close()
 

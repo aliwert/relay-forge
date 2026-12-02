@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/aliwert/relay-forge/internal/auth"
+	"github.com/aliwert/relay-forge/internal/delivery"
 	"github.com/aliwert/relay-forge/internal/endpoints"
 	"github.com/aliwert/relay-forge/internal/events"
 	"github.com/aliwert/relay-forge/internal/tenants"
@@ -34,23 +35,29 @@ type EventService interface {
 	ListDeliveries(ctx context.Context, tenantID string, cursor events.Cursor, limit int) ([]events.Delivery, bool, error)
 }
 
+type AttemptService interface {
+	ListAttempts(ctx context.Context, tenantID, deliveryID string, cursor events.Cursor, limit int) ([]delivery.Attempt, bool, error)
+}
+
 type API struct {
 	logger         *slog.Logger
 	tenants        TenantService
 	keys           *auth.Service
 	endpoints      EndpointService
 	events         EventService
+	attempts       AttemptService
 	bootstrapToken string
 	maxBodyBytes   int64
 }
 
-func NewAPI(logger *slog.Logger, tenantService TenantService, keys *auth.Service, endpointService EndpointService, eventService EventService, bootstrapToken string, maxBodyBytes int64) *API {
+func NewAPI(logger *slog.Logger, tenantService TenantService, keys *auth.Service, endpointService EndpointService, eventService EventService, attemptService AttemptService, bootstrapToken string, maxBodyBytes int64) *API {
 	return &API{
 		logger:         logger,
 		tenants:        tenantService,
 		keys:           keys,
 		endpoints:      endpointService,
 		events:         eventService,
+		attempts:       attemptService,
 		bootstrapToken: bootstrapToken,
 		maxBodyBytes:   maxBodyBytes,
 	}
@@ -73,6 +80,7 @@ func (a *API) Handler() http.Handler {
 	protected.HandleFunc("GET /v1/events/{id}", a.getEvent)
 	protected.HandleFunc("GET /v1/deliveries", a.listDeliveries)
 	protected.HandleFunc("GET /v1/deliveries/{id}", a.getDelivery)
+	protected.HandleFunc("GET /v1/deliveries/{id}/attempts", a.listAttempts)
 
 	handler := http.NewServeMux()
 	handler.Handle("/v1/tenants", public)
