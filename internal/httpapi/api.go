@@ -3,12 +3,14 @@ package httpapi
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/aliwert/relay-forge/internal/auth"
 	"github.com/aliwert/relay-forge/internal/endpoints"
+	"github.com/aliwert/relay-forge/internal/events"
 	"github.com/aliwert/relay-forge/internal/tenants"
 )
 
@@ -24,21 +26,31 @@ type EndpointService interface {
 	Delete(ctx context.Context, tenantID, id string) error
 }
 
+type EventService interface {
+	Ingest(ctx context.Context, tenantID, idempotencyKey, eventType string, data json.RawMessage) (events.IngestionResult, error)
+	GetEvent(ctx context.Context, tenantID, id string) (events.Event, error)
+	ListEvents(ctx context.Context, tenantID string, cursor events.Cursor, limit int) ([]events.Event, bool, error)
+	GetDelivery(ctx context.Context, tenantID, id string) (events.Delivery, error)
+	ListDeliveries(ctx context.Context, tenantID string, cursor events.Cursor, limit int) ([]events.Delivery, bool, error)
+}
+
 type API struct {
 	logger         *slog.Logger
 	tenants        TenantService
 	keys           *auth.Service
 	endpoints      EndpointService
+	events         EventService
 	bootstrapToken string
 	maxBodyBytes   int64
 }
 
-func NewAPI(logger *slog.Logger, tenantService TenantService, keys *auth.Service, endpointService EndpointService, bootstrapToken string, maxBodyBytes int64) *API {
+func NewAPI(logger *slog.Logger, tenantService TenantService, keys *auth.Service, endpointService EndpointService, eventService EventService, bootstrapToken string, maxBodyBytes int64) *API {
 	return &API{
 		logger:         logger,
 		tenants:        tenantService,
 		keys:           keys,
 		endpoints:      endpointService,
+		events:         eventService,
 		bootstrapToken: bootstrapToken,
 		maxBodyBytes:   maxBodyBytes,
 	}
@@ -56,6 +68,11 @@ func (a *API) Handler() http.Handler {
 	protected.HandleFunc("GET /v1/endpoints/{id}", a.getEndpoint)
 	protected.HandleFunc("PATCH /v1/endpoints/{id}", a.patchEndpoint)
 	protected.HandleFunc("DELETE /v1/endpoints/{id}", a.deleteEndpoint)
+	protected.HandleFunc("POST /v1/events", a.ingestEvent)
+	protected.HandleFunc("GET /v1/events", a.listEvents)
+	protected.HandleFunc("GET /v1/events/{id}", a.getEvent)
+	protected.HandleFunc("GET /v1/deliveries", a.listDeliveries)
+	protected.HandleFunc("GET /v1/deliveries/{id}", a.getDelivery)
 
 	handler := http.NewServeMux()
 	handler.Handle("/v1/tenants", public)

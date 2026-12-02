@@ -12,6 +12,7 @@ import (
 	"github.com/aliwert/relay-forge/internal/build"
 	"github.com/aliwert/relay-forge/internal/config"
 	"github.com/aliwert/relay-forge/internal/endpoints"
+	"github.com/aliwert/relay-forge/internal/events"
 	"github.com/aliwert/relay-forge/internal/httpapi"
 	"github.com/aliwert/relay-forge/internal/observability"
 	"github.com/aliwert/relay-forge/internal/storage/postgres"
@@ -83,7 +84,8 @@ func run(args []string) error {
 	keys := auth.NewService(store)
 	tenantService := tenants.NewService(store)
 	endpointService := endpoints.NewService(store, box, cfg.Limits.MaxEndpointsPerTenant)
-	api := httpapi.NewAPI(logger, tenantService, keys, endpointService, cfg.BootstrapToken, cfg.Limits.MaxEventBodyBytes)
+	eventService := events.NewService(store, cfg.Limits.MaxEventBodyBytes)
+	api := httpapi.NewAPI(logger, tenantService, keys, endpointService, eventService, cfg.BootstrapToken, cfg.Limits.MaxEventBodyBytes)
 
 	server := httpapi.NewServer(cfg.HTTP, logger, db, api.Handler())
 	return server.Run(ctx)
