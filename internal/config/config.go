@@ -42,6 +42,8 @@ const (
 	DefaultMaxEndpointsPerTenant         = 100
 	DefaultWorkerLeaseDuration           = 30 * time.Second
 	DefaultWorkerPollInterval            = 250 * time.Millisecond
+	DefaultRetryBaseDelay                = time.Second
+	DefaultRetryMaxDelay                 = 60 * time.Second
 )
 
 type Config struct {
@@ -84,6 +86,8 @@ type Limits struct {
 	MaxAttempts             int
 	WorkerConcurrency       int
 	MaxEndpointsPerTenant   int
+	RetryBaseDelay          time.Duration
+	RetryMaxDelay           time.Duration
 }
 
 type WorkerConfig struct {
@@ -186,6 +190,8 @@ func LoadFrom(environ []string) (Config, error) {
 			MaxAttempts:             DefaultMaxAttempts,
 			WorkerConcurrency:       DefaultWorkerConcurrency,
 			MaxEndpointsPerTenant:   DefaultMaxEndpointsPerTenant,
+			RetryBaseDelay:          DefaultRetryBaseDelay,
+			RetryMaxDelay:           DefaultRetryMaxDelay,
 		},
 		Worker: WorkerConfig{
 			LeaseDuration: DefaultWorkerLeaseDuration,
@@ -248,6 +254,12 @@ func LoadFrom(environ []string) (Config, error) {
 	if cfg.Limits.MaxEndpointsPerTenant, err = intValue(values, "RELAYFORGE_MAX_ENDPOINTS_PER_TENANT", cfg.Limits.MaxEndpointsPerTenant); err != nil {
 		return Config{}, err
 	}
+	if cfg.Limits.RetryBaseDelay, err = durationValue(values, "RELAYFORGE_RETRY_BASE_DELAY", cfg.Limits.RetryBaseDelay); err != nil {
+		return Config{}, err
+	}
+	if cfg.Limits.RetryMaxDelay, err = durationValue(values, "RELAYFORGE_RETRY_MAX_DELAY", cfg.Limits.RetryMaxDelay); err != nil {
+		return Config{}, err
+	}
 	if cfg.Worker.LeaseDuration, err = durationValue(values, "RELAYFORGE_WORKER_LEASE_DURATION", cfg.Worker.LeaseDuration); err != nil {
 		return Config{}, err
 	}
@@ -302,6 +314,8 @@ func (c Config) Validate() error {
 		{"RELAYFORGE_OUTBOUND_TIMEOUT", c.Limits.OutboundTimeout},
 		{"RELAYFORGE_WORKER_LEASE_DURATION", c.Worker.LeaseDuration},
 		{"RELAYFORGE_WORKER_POLL_INTERVAL", c.Worker.PollInterval},
+		{"RELAYFORGE_RETRY_BASE_DELAY", c.Limits.RetryBaseDelay},
+		{"RELAYFORGE_RETRY_MAX_DELAY", c.Limits.RetryMaxDelay},
 	}
 	for _, field := range positive {
 		if field.value <= 0 {
@@ -343,6 +357,9 @@ func (c Config) Validate() error {
 	}
 	if c.Worker.LeaseDuration <= c.Limits.OutboundTimeout {
 		return errors.New("RELAYFORGE_WORKER_LEASE_DURATION: must exceed RELAYFORGE_OUTBOUND_TIMEOUT")
+	}
+	if c.Limits.RetryMaxDelay < c.Limits.RetryBaseDelay {
+		return errors.New("RELAYFORGE_RETRY_MAX_DELAY: must be at least RELAYFORGE_RETRY_BASE_DELAY")
 	}
 
 	if len(c.Secrets.EncryptionKey) != 0 && len(c.Secrets.EncryptionKey) != 32 {

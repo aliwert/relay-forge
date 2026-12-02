@@ -37,6 +37,7 @@ type EventService interface {
 
 type AttemptService interface {
 	ListAttempts(ctx context.Context, tenantID, deliveryID string, cursor events.Cursor, limit int) ([]delivery.Attempt, bool, error)
+	Replay(ctx context.Context, tenantID, deliveryID, replayedByKeyID string) (delivery.ReplayResult, error)
 }
 
 type API struct {
@@ -81,6 +82,7 @@ func (a *API) Handler() http.Handler {
 	protected.HandleFunc("GET /v1/deliveries", a.listDeliveries)
 	protected.HandleFunc("GET /v1/deliveries/{id}", a.getDelivery)
 	protected.HandleFunc("GET /v1/deliveries/{id}/attempts", a.listAttempts)
+	protected.HandleFunc("POST /v1/deliveries/{id}/replay", a.replayDelivery)
 
 	handler := http.NewServeMux()
 	handler.Handle("/v1/tenants", public)
@@ -108,10 +110,18 @@ func (a *API) authenticate(next http.Handler) http.Handler {
 	})
 }
 
-func (a *API) tenantID(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (a *API) principal(w http.ResponseWriter, r *http.Request) (auth.Principal, bool) {
 	principal, ok := auth.PrincipalFrom(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid credentials.")
+		return auth.Principal{}, false
+	}
+	return principal, true
+}
+
+func (a *API) tenantID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	principal, ok := a.principal(w, r)
+	if !ok {
 		return "", false
 	}
 	return principal.TenantID, true

@@ -14,8 +14,9 @@ func TestClassify(t *testing.T) {
 		wantCode  string
 	}{
 		{"success", outbound.Result{StatusCode: 204}, OutcomeSuccess, ""},
-		{"server error", outbound.Result{StatusCode: 503}, OutcomeFailure, "non_2xx"},
-		{"client error", outbound.Result{StatusCode: 404}, OutcomeFailure, "non_2xx"},
+		{"server error", outbound.Result{StatusCode: 503}, OutcomeFailure, ErrorRetryableStatus},
+		{"client error", outbound.Result{StatusCode: 404}, OutcomeFailure, ErrorPermanentStatus},
+		{"rate limited", outbound.Result{StatusCode: 429}, OutcomeFailure, ErrorRateLimited},
 		{"redirect", outbound.Result{StatusCode: 302}, OutcomeFailure, "redirect"},
 		{"timeout", outbound.Result{ErrorCode: "timeout"}, OutcomeFailure, "timeout"},
 	}

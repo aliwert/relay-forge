@@ -11,6 +11,7 @@ var (
 	ErrStaleLease        = errors.New("lease token no longer matches")
 	ErrInvalidTransition = errors.New("invalid delivery transition")
 	ErrNotFound          = errors.New("delivery not found")
+	ErrInvalidState      = errors.New("delivery state does not allow this operation")
 )
 
 const (
@@ -22,6 +23,17 @@ const (
 
 	OutcomeSuccess = "success"
 	OutcomeFailure = "failure"
+
+	ErrorTimeout          = "timeout"
+	ErrorNetwork          = "network_error"
+	ErrorRateLimited      = "rate_limited"
+	ErrorRetryableStatus  = "retryable_status"
+	ErrorPermanentStatus  = "permanent_status"
+	ErrorRedirect         = "redirect"
+	ErrorResponseTooLarge = "response_too_large"
+	ErrorRead             = "read_error"
+	ErrorInvalidURL       = "invalid_url"
+	ErrorLeaseExpired     = "lease_expired"
 )
 
 type Outcome struct {
@@ -30,6 +42,7 @@ type Outcome struct {
 	ErrorCode       string
 	ResponseExcerpt []byte
 	Duration        time.Duration
+	RetryAfter      time.Duration
 }
 
 func ValidTransition(from, to string) bool {
@@ -51,20 +64,27 @@ func Classify(result outbound.Result) Outcome {
 		ResponseExcerpt: result.Excerpt,
 		Duration:        result.Duration,
 		ErrorCode:       result.ErrorCode,
+		RetryAfter:      result.RetryAfter,
 	}
 	if result.ErrorCode != "" {
 		outcome.Outcome = OutcomeFailure
 		return outcome
 	}
-	if result.StatusCode >= 200 && result.StatusCode < 300 {
+	switch {
+	case result.StatusCode >= 200 && result.StatusCode < 300:
 		outcome.Outcome = OutcomeSuccess
-		return outcome
+	case result.StatusCode == 429:
+		outcome.Outcome = OutcomeFailure
+		outcome.ErrorCode = ErrorRateLimited
+	case result.StatusCode == 408 || result.StatusCode == 425 || result.StatusCode >= 500:
+		outcome.Outcome = OutcomeFailure
+		outcome.ErrorCode = ErrorRetryableStatus
+	case result.StatusCode >= 300 && result.StatusCode < 400:
+		outcome.Outcome = OutcomeFailure
+		outcome.ErrorCode = ErrorRedirect
+	default:
+		outcome.Outcome = OutcomeFailure
+		outcome.ErrorCode = ErrorPermanentStatus
 	}
-	if result.StatusCode >= 300 && result.StatusCode < 400 {
-		outcome.ErrorCode = "redirect"
-	} else {
-		outcome.ErrorCode = "non_2xx"
-	}
-	outcome.Outcome = OutcomeFailure
 	return outcome
 }

@@ -87,7 +87,8 @@ func run(args []string) error {
 	tenantService := tenants.NewService(store)
 	endpointService := endpoints.NewService(store, box, cfg.Limits.MaxEndpointsPerTenant)
 	eventService := events.NewService(store, cfg.Limits.MaxEventBodyBytes)
-	deliveryService := delivery.NewService(store, cfg.Limits.MaxResponseExcerptBytes)
+	retryPolicy := delivery.NewRetryPolicy(cfg.Limits.RetryBaseDelay, cfg.Limits.RetryMaxDelay, cfg.Limits.MaxAttempts)
+	deliveryService := delivery.NewService(store, cfg.Limits.MaxResponseExcerptBytes, retryPolicy)
 
 	if mode == modeWorker {
 		owner, err := newOwner()
@@ -96,7 +97,7 @@ func run(args []string) error {
 		}
 		sender := outbound.NewSender(cfg.Limits.OutboundTimeout, cfg.Limits.MaxResponseExcerptBytes)
 		executor := delivery.NewExecutor(box, signing.Func(signing.Sign), sender, deliveryService)
-		w, err := worker.New(deliveryService, executor, logger, owner, cfg.Limits.WorkerConcurrency,
+		w, err := worker.New(deliveryService, deliveryService, executor, logger, owner, cfg.Limits.WorkerConcurrency,
 			cfg.Worker.LeaseDuration, cfg.Worker.PollInterval, cfg.HTTP.ShutdownTimeout)
 		if err != nil {
 			return fmt.Errorf("create worker: %w", err)

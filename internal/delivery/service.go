@@ -36,20 +36,39 @@ type Attempt struct {
 	DurationMS    int64
 }
 
+type DeliveryView struct {
+	ID               string
+	TenantID         string
+	EventID          string
+	EndpointID       string
+	State            string
+	ReplayGeneration int
+	ReplayOf         string
+}
+
+type ReplayResult struct {
+	DeliveryID string
+	Generation int
+}
+
 type Store interface {
 	ClaimDue(ctx context.Context, owner string, leaseDuration time.Duration, now time.Time, limit int) ([]Claim, error)
-	Finalize(ctx context.Context, tenantID, deliveryID, leaseToken string, outcome Outcome, now time.Time) error
+	Finalize(ctx context.Context, tenantID, deliveryID, leaseToken, state string, nextAttemptAt time.Time, outcome Outcome, now time.Time) error
+	RecoverExpired(ctx context.Context, now time.Time, limit int) error
+	GetDeliveryView(ctx context.Context, tenantID, id string) (DeliveryView, error)
+	Replay(ctx context.Context, tenantID, id, replayedByKeyID string, now time.Time) (ReplayResult, error)
 	ListAttempts(ctx context.Context, tenantID, deliveryID string, cursor events.Cursor, limit int) ([]Attempt, bool, error)
 }
 
 type Service struct {
 	store      Store
 	maxExcerpt int64
+	policy     RetryPolicy
 	now        func() time.Time
 }
 
-func NewService(store Store, maxExcerpt int64) *Service {
-	return &Service{store: store, maxExcerpt: maxExcerpt, now: time.Now}
+func NewService(store Store, maxExcerpt int64, policy RetryPolicy) *Service {
+	return &Service{store: store, maxExcerpt: maxExcerpt, policy: policy, now: time.Now}
 }
 
 func (s *Service) Claim(ctx context.Context, owner string, leaseDuration time.Duration, limit int) ([]Claim, error) {
@@ -60,21 +79,40 @@ func (s *Service) Claim(ctx context.Context, owner string, leaseDuration time.Du
 	return claims, nil
 }
 
-func (s *Service) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken string, outcome Outcome) error {
-	state := StateDeadLettered
-	if outcome.Outcome == OutcomeSuccess {
-		state = StateDelivered
-	}
+func (s *Service) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken string, attemptNumber int, outcome Outcome) error {
+	state, nextAttemptAt := s.policy.Plan(outcome, attemptNumber)
 	if !ValidTransition(StateLeased, state) {
 		return ErrInvalidTransition
 	}
 	if int64(len(outcome.ResponseExcerpt)) > s.maxExcerpt {
 		outcome.ResponseExcerpt = outcome.ResponseExcerpt[:s.maxExcerpt]
 	}
-	if err := s.store.Finalize(ctx, tenantID, deliveryID, leaseToken, outcome, s.now().UTC()); err != nil {
+	if err := s.store.Finalize(ctx, tenantID, deliveryID, leaseToken, state, nextAttemptAt, outcome, s.now().UTC()); err != nil {
 		return fmt.Errorf("finalize delivery: %w", err)
 	}
 	return nil
+}
+
+func (s *Service) RecoverExpired(ctx context.Context, limit int) error {
+	if err := s.store.RecoverExpired(ctx, s.now().UTC(), limit); err != nil {
+		return fmt.Errorf("recover expired leases: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) Replay(ctx context.Context, tenantID, deliveryID, replayedByKeyID string) (ReplayResult, error) {
+	view, err := s.store.GetDeliveryView(ctx, tenantID, deliveryID)
+	if err != nil {
+		return ReplayResult{}, fmt.Errorf("get delivery: %w", err)
+	}
+	if view.State != StateDelivered && view.State != StateDeadLettered {
+		return ReplayResult{}, ErrInvalidState
+	}
+	result, err := s.store.Replay(ctx, tenantID, deliveryID, replayedByKeyID, s.now().UTC())
+	if err != nil {
+		return ReplayResult{}, fmt.Errorf("replay delivery: %w", err)
+	}
+	return result, nil
 }
 
 func (s *Service) ListAttempts(ctx context.Context, tenantID, deliveryID string, cursor events.Cursor, limit int) ([]Attempt, bool, error) {

@@ -24,7 +24,7 @@ type Sender interface {
 }
 
 type Finalizer interface {
-	Finalize(ctx context.Context, tenantID, deliveryID, leaseToken string, outcome Outcome) error
+	Finalize(ctx context.Context, tenantID, deliveryID, leaseToken string, attemptNumber int, outcome Outcome) error
 }
 
 type Executor struct {
@@ -65,7 +65,7 @@ func (e *Executor) Process(ctx context.Context, claim Claim) error {
 	}
 
 	outcome := Classify(result)
-	if err := e.finalizer.Finalize(ctx, claim.TenantID, claim.DeliveryID, claim.LeaseToken, outcome); err != nil {
+	if err := e.finalizer.Finalize(ctx, claim.TenantID, claim.DeliveryID, claim.LeaseToken, claim.AttemptNumber, outcome); err != nil {
 		return fmt.Errorf("finalize attempt: %w", err)
 	}
 	return nil

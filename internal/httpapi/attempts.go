@@ -23,6 +23,34 @@ func attemptJSON(attempt delivery.Attempt) map[string]any {
 	}
 }
 
+func (a *API) replayDelivery(w http.ResponseWriter, r *http.Request) {
+	principal, ok := a.principal(w, r)
+	if !ok {
+		return
+	}
+	deliveryID, ok := validPathID(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+
+	result, err := a.attempts.Replay(r.Context(), principal.TenantID, deliveryID, principal.KeyID)
+	if err != nil {
+		switch {
+		case errors.Is(err, delivery.ErrNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "Delivery not found.")
+		case errors.Is(err, delivery.ErrInvalidState):
+			writeError(w, http.StatusConflict, "conflict", "Delivery state does not allow replay.")
+		default:
+			internalError(a.logger, w, "replay delivery", err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"delivery_id":       result.DeliveryID,
+		"replay_generation": result.Generation,
+	})
+}
+
 func (a *API) listAttempts(w http.ResponseWriter, r *http.Request) {
 	tenantID, ok := a.tenantID(w, r)
 	if !ok {
