@@ -53,7 +53,7 @@ func TestIntegrationM3ClaimsLeasesAndAttempts(t *testing.T) {
 	tenantService := tenants.NewService(store)
 	endpointService := endpoints.NewService(store, box, 10)
 	eventService := events.NewService(store, 256*1024)
-	deliveryService := delivery.NewService(store, 4096)
+	deliveryService := delivery.NewService(store, 4096, delivery.NewRetryPolicy(time.Second, time.Minute, 12))
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	tenantA, _, err := tenantService.Create(ctx, "m3-tenant-a-"+suffix)
@@ -103,15 +103,15 @@ func TestIntegrationM3ClaimsLeasesAndAttempts(t *testing.T) {
 	}
 
 	success := delivery.Outcome{Outcome: delivery.OutcomeSuccess, StatusCode: 200, Duration: time.Millisecond}
-	if err := deliveryService.Finalize(ctx, tenantA.ID, claims[0].DeliveryID, claims[0].LeaseToken, success); err != nil {
+	if err := deliveryService.Finalize(ctx, tenantA.ID, claims[0].DeliveryID, claims[0].LeaseToken, claims[0].AttemptNumber, success); err != nil {
 		t.Fatalf("Finalize success: %v", err)
 	}
-	if err := deliveryService.Finalize(ctx, tenantA.ID, claims[0].DeliveryID, claims[0].LeaseToken, success); !errors.Is(err, delivery.ErrStaleLease) {
+	if err := deliveryService.Finalize(ctx, tenantA.ID, claims[0].DeliveryID, claims[0].LeaseToken, claims[0].AttemptNumber, success); !errors.Is(err, delivery.ErrStaleLease) {
 		t.Errorf("stale finalize error = %v, want ErrStaleLease", err)
 	}
 
-	failure := delivery.Outcome{Outcome: delivery.OutcomeFailure, StatusCode: 500, ErrorCode: "non_2xx", Duration: time.Millisecond}
-	if err := deliveryService.Finalize(ctx, tenantA.ID, claims[1].DeliveryID, claims[1].LeaseToken, failure); err != nil {
+	failure := delivery.Outcome{Outcome: delivery.OutcomeFailure, StatusCode: 404, ErrorCode: delivery.ErrorPermanentStatus, Duration: time.Millisecond}
+	if err := deliveryService.Finalize(ctx, tenantA.ID, claims[1].DeliveryID, claims[1].LeaseToken, claims[1].AttemptNumber, failure); err != nil {
 		t.Fatalf("Finalize failure: %v", err)
 	}
 
@@ -190,10 +190,10 @@ func TestIntegrationM3ClaimsLeasesAndAttempts(t *testing.T) {
 	if reclaimed[0].AttemptNumber != 2 {
 		t.Errorf("reclaim attempt = %d, want 2", reclaimed[0].AttemptNumber)
 	}
-	if err := deliveryService.Finalize(ctx, tenantA.ID, expired[0].DeliveryID, expired[0].LeaseToken, success); !errors.Is(err, delivery.ErrStaleLease) {
+	if err := deliveryService.Finalize(ctx, tenantA.ID, expired[0].DeliveryID, expired[0].LeaseToken, expired[0].AttemptNumber, success); !errors.Is(err, delivery.ErrStaleLease) {
 		t.Errorf("old worker finalize error = %v, want ErrStaleLease", err)
 	}
-	if err := deliveryService.Finalize(ctx, tenantA.ID, reclaimed[0].DeliveryID, reclaimed[0].LeaseToken, success); err != nil {
+	if err := deliveryService.Finalize(ctx, tenantA.ID, reclaimed[0].DeliveryID, reclaimed[0].LeaseToken, reclaimed[0].AttemptNumber, success); err != nil {
 		t.Fatalf("new worker finalize: %v", err)
 	}
 

@@ -81,7 +81,7 @@ func TestIntegrationM3AttemptHistory(t *testing.T) {
 	store := postgres.NewStore(db.Pool())
 	tenantService := tenants.NewService(store)
 	eventService := events.NewService(store, 256*1024)
-	deliveryService := delivery.NewService(store, 4096)
+	deliveryService := delivery.NewService(store, 4096, delivery.NewRetryPolicy(time.Second, time.Minute, 12))
 	keys := auth.NewService(store)
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)

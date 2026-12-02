@@ -13,12 +13,17 @@ type Claimer interface {
 	Claim(ctx context.Context, owner string, leaseDuration time.Duration, limit int) ([]delivery.Claim, error)
 }
 
+type Recoverer interface {
+	RecoverExpired(ctx context.Context, limit int) error
+}
+
 type Processor interface {
 	Process(ctx context.Context, claim delivery.Claim) error
 }
 
 type Worker struct {
 	claimer       Claimer
+	recoverer     Recoverer
 	processor     Processor
 	logger        *slog.Logger
 	owner         string
@@ -28,7 +33,7 @@ type Worker struct {
 	shutdownGrace time.Duration
 }
 
-func New(claimer Claimer, processor Processor, logger *slog.Logger, owner string, concurrency int, leaseDuration, pollInterval, shutdownGrace time.Duration) (*Worker, error) {
+func New(claimer Claimer, recoverer Recoverer, processor Processor, logger *slog.Logger, owner string, concurrency int, leaseDuration, pollInterval, shutdownGrace time.Duration) (*Worker, error) {
 	if concurrency < 1 {
 		return nil, ErrInvalidConcurrency
 	}
@@ -37,6 +42,7 @@ func New(claimer Claimer, processor Processor, logger *slog.Logger, owner string
 	}
 	return &Worker{
 		claimer:       claimer,
+		recoverer:     recoverer,
 		processor:     processor,
 		logger:        logger,
 		owner:         owner,
@@ -75,6 +81,18 @@ func (w *Worker) Run(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
+		}
+
+		if w.recoverer != nil {
+			if err := w.recoverer.RecoverExpired(ctx, w.concurrency); err != nil {
+				w.logger.Warn("lease recovery failed", "error", err)
+			}
+		}
+
 		select {
 		case <-ctx.Done():
 			return nil

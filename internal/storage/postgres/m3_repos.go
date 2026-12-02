@@ -122,7 +122,7 @@ func (s *Store) claimOne(ctx context.Context, tx pgx.Tx, id pgtype.UUID, owner s
 	return claim, true, nil
 }
 
-func (s *Store) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken string, outcome delivery.Outcome, now time.Time) error {
+func (s *Store) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken, state string, nextAttemptAt time.Time, outcome delivery.Outcome, now time.Time) error {
 	tenantUUID, err := parseUUID(tenantID)
 	if err != nil {
 		return delivery.ErrStaleLease
@@ -136,11 +136,6 @@ func (s *Store) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken s
 		return delivery.ErrStaleLease
 	}
 
-	state := delivery.StateDeadLettered
-	if outcome.Outcome == delivery.OutcomeSuccess {
-		state = delivery.StateDelivered
-	}
-
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin finalize: %w", err)
@@ -152,6 +147,7 @@ func (s *Store) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken s
 	tag, err := tx.Exec(ctx, `
 		UPDATE deliveries
 		SET state = $4,
+		    next_attempt_at = CASE WHEN $4 = 'retry_wait' THEN $8::timestamptz ELSE next_attempt_at END,
 		    last_status_code = $5,
 		    last_error_code = $6,
 		    delivered_at = CASE WHEN $4 = 'delivered' THEN $7::timestamptz ELSE NULL END,
@@ -161,7 +157,7 @@ func (s *Store) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken s
 		    updated_at = $7
 		WHERE id = $1 AND tenant_id = $2 AND lease_token = $3 AND state = 'leased'`,
 		deliveryUUID, tenantUUID, tokenUUID, state,
-		nullableInt(outcome.StatusCode), nullableString(outcome.ErrorCode), now)
+		nullableInt(outcome.StatusCode), nullableString(outcome.ErrorCode), now, nextAttemptAt)
 	if err != nil {
 		return fmt.Errorf("finalize delivery row: %w", err)
 	}
@@ -262,6 +258,139 @@ func (s *Store) ListAttempts(ctx context.Context, tenantID, deliveryID string, c
 		return result[:limit], true, nil
 	}
 	return result, false, nil
+}
+
+func (s *Store) RecoverExpired(ctx context.Context, now time.Time, limit int) error {
+	if limit < 1 {
+		return nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin recovery: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+	}()
+
+	_, err = tx.Exec(ctx, `
+		WITH expired AS (
+			SELECT id, lease_token FROM deliveries
+			WHERE state = 'leased' AND lease_expires_at <= $1
+			ORDER BY lease_expires_at, id
+			LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		), marked AS (
+			UPDATE delivery_attempts a
+			SET finished_at = $1, outcome = 'failure', error_code = 'lease_expired'
+			FROM expired e
+			WHERE a.lease_token = e.lease_token AND a.finished_at IS NULL
+		)
+		UPDATE deliveries d
+		SET state = 'pending',
+		    lease_owner = NULL,
+		    lease_token = NULL,
+		    lease_expires_at = NULL,
+		    updated_at = $1
+		FROM expired e
+		WHERE d.id = e.id`, now, limit)
+	if err != nil {
+		return fmt.Errorf("recover expired leases: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit recovery: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) GetDeliveryView(ctx context.Context, tenantID, id string) (delivery.DeliveryView, error) {
+	tenantUUID, err := parseUUID(tenantID)
+	if err != nil {
+		return delivery.DeliveryView{}, delivery.ErrNotFound
+	}
+	deliveryUUID, err := parseUUID(id)
+	if err != nil {
+		return delivery.DeliveryView{}, delivery.ErrNotFound
+	}
+	var view delivery.DeliveryView
+	var deliveryID, foundTenantID, eventID, endpointID pgtype.UUID
+	var replayOf pgtype.UUID
+	err = s.pool.QueryRow(ctx, `
+		SELECT id, tenant_id, event_id, endpoint_id, state, replay_generation, replay_of
+		FROM deliveries
+		WHERE id = $1 AND tenant_id = $2`, deliveryUUID, tenantUUID).
+		Scan(&deliveryID, &foundTenantID, &eventID, &endpointID, &view.State, &view.ReplayGeneration, &replayOf)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return delivery.DeliveryView{}, delivery.ErrNotFound
+	}
+	if err != nil {
+		return delivery.DeliveryView{}, fmt.Errorf("query delivery: %w", err)
+	}
+	view.ID = deliveryID.String()
+	view.TenantID = foundTenantID.String()
+	view.EventID = eventID.String()
+	view.EndpointID = endpointID.String()
+	if replayOf.Valid {
+		view.ReplayOf = replayOf.String()
+	}
+	return view, nil
+}
+
+func (s *Store) Replay(ctx context.Context, tenantID, id, replayedByKeyID string, now time.Time) (delivery.ReplayResult, error) {
+	tenantUUID, err := parseUUID(tenantID)
+	if err != nil {
+		return delivery.ReplayResult{}, delivery.ErrNotFound
+	}
+	deliveryUUID, err := parseUUID(id)
+	if err != nil {
+		return delivery.ReplayResult{}, delivery.ErrNotFound
+	}
+	keyUUID, err := parseUUID(replayedByKeyID)
+	if err != nil {
+		return delivery.ReplayResult{}, delivery.ErrNotFound
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return delivery.ReplayResult{}, fmt.Errorf("begin replay: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+	}()
+
+	var newID pgtype.UUID
+	var generation int
+	err = tx.QueryRow(ctx, `
+		WITH source AS (
+			SELECT id, tenant_id, event_id, endpoint_id
+			FROM deliveries
+			WHERE id = $1 AND tenant_id = $2 AND state IN ('delivered', 'dead_lettered')
+			FOR UPDATE
+		), next_gen AS (
+			SELECT COALESCE(max(d.replay_generation), 0) + 1 AS generation
+			FROM deliveries d, source s
+			WHERE d.tenant_id = s.tenant_id
+			  AND d.event_id = s.event_id
+			  AND d.endpoint_id = s.endpoint_id
+		)
+		INSERT INTO deliveries (
+			id, tenant_id, event_id, endpoint_id, state, attempt_count,
+			next_attempt_at, created_at, updated_at,
+			replay_generation, replay_of, replayed_by_key_id)
+		SELECT gen_random_uuid(), s.tenant_id, s.event_id, s.endpoint_id, 'pending', 0,
+		       $3, $3, $3, n.generation, s.id, $4
+		FROM source s CROSS JOIN next_gen n
+		RETURNING id, replay_generation`, deliveryUUID, tenantUUID, now, keyUUID).
+		Scan(&newID, &generation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return delivery.ReplayResult{}, delivery.ErrInvalidState
+	}
+	if err != nil {
+		return delivery.ReplayResult{}, fmt.Errorf("insert replay delivery: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return delivery.ReplayResult{}, fmt.Errorf("commit replay: %w", err)
+	}
+	return delivery.ReplayResult{DeliveryID: newID.String(), Generation: generation}, nil
 }
 
 func nullableInt(value int) any {

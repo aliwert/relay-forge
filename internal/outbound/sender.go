@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -17,6 +19,7 @@ type Result struct {
 	Excerpt    []byte
 	ErrorCode  string
 	Duration   time.Duration
+	RetryAfter time.Duration
 }
 
 type Sender struct {
@@ -77,6 +80,9 @@ func (s *Sender) Send(ctx context.Context, rawURL string, body []byte, headers h
 	defer response.Body.Close()
 
 	result.StatusCode = response.StatusCode
+	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable {
+		result.RetryAfter = parseRetryAfter(response.Header.Get("Retry-After"), time.Now())
+	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
 		result.ErrorCode = "redirect"
 	}
@@ -95,6 +101,30 @@ func (s *Sender) Send(ctx context.Context, rawURL string, body []byte, headers h
 	result.Excerpt = excerpt
 	result.Duration = time.Since(start)
 	return result, nil
+}
+
+func parseRetryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		if seconds > 86400 {
+			seconds = 86400
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if parsed, err := http.ParseTime(value); err == nil {
+		delay := parsed.Sub(now)
+		if delay <= 0 {
+			return 0
+		}
+		return delay
+	}
+	return 0
 }
 
 func classifyError(ctx context.Context, err error) string {

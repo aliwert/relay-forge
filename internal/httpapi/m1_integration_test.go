@@ -103,7 +103,7 @@ func TestIntegrationM1HTTPRoutes(t *testing.T) {
 	bootstrap := "bootstrap-test-token"
 	api := NewAPI(slog.New(slog.NewTextHandler(io.Discard, nil)), tenants.NewService(store), keys,
 		endpoints.NewService(store, box, 10), events.NewService(store, 64*1024),
-		delivery.NewService(store, 4096), bootstrap, 64*1024)
+		delivery.NewService(store, 4096, delivery.NewRetryPolicy(time.Second, time.Minute, 12)), bootstrap, 64*1024)
 	server := httptest.NewServer(observability.RequestLogging(slog.New(slog.NewTextHandler(io.Discard, nil)))(api.Handler()))
 	defer server.Close()
 

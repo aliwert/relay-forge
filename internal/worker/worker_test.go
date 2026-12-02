@@ -21,6 +21,15 @@ func (s *stubClaimer) Claim(ctx context.Context, owner string, leaseDuration tim
 	return s.claim(ctx, owner, leaseDuration, limit)
 }
 
+type stubRecoverer struct {
+	calls atomic.Int64
+}
+
+func (s *stubRecoverer) RecoverExpired(context.Context, int) error {
+	s.calls.Add(1)
+	return nil
+}
+
 type stubProcessor struct {
 	process func(ctx context.Context, claim delivery.Claim) error
 }
@@ -34,7 +43,7 @@ func testLogger() *slog.Logger {
 }
 
 func TestNewRejectsInvalidConfig(t *testing.T) {
-	if _, err := New(nil, nil, testLogger(), "owner", 0, time.Second, time.Millisecond, time.Second); !errors.Is(err, ErrInvalidConcurrency) {
+	if _, err := New(nil, nil, nil, testLogger(), "owner", 0, time.Second, time.Millisecond, time.Second); !errors.Is(err, ErrInvalidConcurrency) {
 		t.Errorf("error = %v, want ErrInvalidConcurrency", err)
 	}
 }
@@ -65,7 +74,8 @@ func TestWorkerBoundsInFlightClaims(t *testing.T) {
 		return nil
 	}}
 
-	w, err := New(claimer, processor, testLogger(), "owner", 3, time.Second, 5*time.Millisecond, time.Second)
+	recoverer := &stubRecoverer{}
+	w, err := New(claimer, recoverer, processor, testLogger(), "owner", 3, time.Second, 5*time.Millisecond, time.Second)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -97,6 +107,9 @@ func TestWorkerBoundsInFlightClaims(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not shut down")
 	}
+	if recoverer.calls.Load() == 0 {
+		t.Error("worker never attempted expired-lease recovery")
+	}
 }
 
 func TestWorkerCancelsInFlightAfterGrace(t *testing.T) {
@@ -112,7 +125,7 @@ func TestWorkerCancelsInFlightAfterGrace(t *testing.T) {
 		return ctx.Err()
 	}}
 
-	w, err := New(claimer, processor, testLogger(), "owner", 1, time.Second, 5*time.Millisecond, 20*time.Millisecond)
+	w, err := New(claimer, nil, processor, testLogger(), "owner", 1, time.Second, 5*time.Millisecond, 20*time.Millisecond)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

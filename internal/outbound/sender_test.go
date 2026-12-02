@@ -21,6 +21,9 @@ func TestSenderOutcomes(t *testing.T) {
 		case "/redirect":
 			w.Header().Set("Location", "/success")
 			w.WriteHeader(http.StatusFound)
+		case "/rate":
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusTooManyRequests)
 		case "/large":
 			_, _ = w.Write([]byte(strings.Repeat("x", 100)))
 		case "/slow":
@@ -43,6 +46,7 @@ func TestSenderOutcomes(t *testing.T) {
 		{"/failure", 500, "", "err"},
 		{"/redirect", 302, "redirect", ""},
 		{"/large", 200, "response_too_large", strings.Repeat("x", 16)},
+		{"/rate", 429, "", ""},
 	}
 	for _, test := range tests {
 		result, err := sender.Send(context.Background(), server.URL+test.path, []byte(`{}`), nil)
@@ -54,6 +58,9 @@ func TestSenderOutcomes(t *testing.T) {
 		}
 		if result.Duration <= 0 {
 			t.Errorf("Send(%s) duration = %v, want positive", test.path, result.Duration)
+		}
+		if test.path == "/rate" && result.RetryAfter != 7*time.Second {
+			t.Errorf("Retry-After = %s, want 7s", result.RetryAfter)
 		}
 	}
 
@@ -74,5 +81,22 @@ func TestSenderOutcomes(t *testing.T) {
 	}
 	if result.ErrorCode != "cancelled" {
 		t.Errorf("cancelled error code = %q, want cancelled", result.ErrorCode)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	if got := parseRetryAfter("5", now); got != 5*time.Second {
+		t.Errorf("seconds form = %s, want 5s", got)
+	}
+	httpDate := now.Add(3 * time.Second).Format(http.TimeFormat)
+	if got := parseRetryAfter(httpDate, now); got != 3*time.Second {
+		t.Errorf("date form = %s, want 3s", got)
+	}
+	if got := parseRetryAfter("not-a-date", now); got != 0 {
+		t.Errorf("invalid value = %s, want 0", got)
+	}
+	if got := parseRetryAfter("0", now); got != 0 {
+		t.Errorf("zero value = %s, want 0", got)
 	}
 }

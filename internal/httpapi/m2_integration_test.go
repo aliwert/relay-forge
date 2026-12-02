@@ -63,7 +63,8 @@ func TestIntegrationM2EventRoutes(t *testing.T) {
 	maxBody := int64(1024)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	api := NewAPI(logger, tenants.NewService(store), keys, endpoints.NewService(store, box, 10),
-		events.NewService(store, maxBody), delivery.NewService(store, 4096), bootstrap, maxBody)
+		events.NewService(store, maxBody),
+		delivery.NewService(store, 4096, delivery.NewRetryPolicy(time.Second, time.Minute, 12)), bootstrap, maxBody)
 	server := httptest.NewServer(observability.RequestLogging(logger)(api.Handler()))
 	defer server.Close()
 
