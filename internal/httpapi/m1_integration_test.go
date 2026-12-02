@@ -16,6 +16,7 @@ import (
 	"github.com/aliwert/relay-forge/internal/auth"
 	"github.com/aliwert/relay-forge/internal/config"
 	"github.com/aliwert/relay-forge/internal/endpoints"
+	"github.com/aliwert/relay-forge/internal/events"
 	"github.com/aliwert/relay-forge/internal/observability"
 	"github.com/aliwert/relay-forge/internal/storage/postgres"
 	"github.com/aliwert/relay-forge/internal/tenants"
@@ -100,7 +101,7 @@ func TestIntegrationM1HTTPRoutes(t *testing.T) {
 	keys := auth.NewService(store)
 	bootstrap := "bootstrap-test-token"
 	api := NewAPI(slog.New(slog.NewTextHandler(io.Discard, nil)), tenants.NewService(store), keys,
-		endpoints.NewService(store, box, 10), bootstrap, 64*1024)
+		endpoints.NewService(store, box, 10), events.NewService(store, 64*1024), bootstrap, 64*1024)
 	server := httptest.NewServer(observability.RequestLogging(slog.New(slog.NewTextHandler(io.Discard, nil)))(api.Handler()))
 	defer server.Close()
 
