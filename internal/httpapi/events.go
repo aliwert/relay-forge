@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/aliwert/relay-forge/internal/events"
+	"github.com/aliwert/relay-forge/internal/observability"
 	"github.com/aliwert/relay-forge/internal/ratelimit"
 )
 
@@ -61,6 +62,7 @@ func (a *API) ingestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !allowed {
+		a.observeEvent("rate_limited")
 		rateLimited(w)
 		return
 	}
@@ -81,9 +83,21 @@ func (a *API) ingestEvent(w http.ResponseWriter, r *http.Request) {
 
 	result, err := a.events.Ingest(r.Context(), tenantID, idempotencyKey, input.Type, input.Data)
 	if err != nil {
+		a.observeEvent(eventResultForError(err))
 		a.eventError(w, "ingest event", err)
 		return
 	}
+	resultName := "accepted"
+	if result.Replayed {
+		resultName = "replayed"
+	}
+	a.observeEvent(resultName)
+	a.logger.InfoContext(r.Context(), "event accepted",
+		"request_id", w.Header().Get(observability.RequestIDHeader),
+		"event_id", result.EventID,
+		"deliveries_created", result.DeliveriesCreated,
+		"replayed", result.Replayed,
+	)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"event_id":           result.EventID,
 		"accepted":           true,
@@ -181,6 +195,24 @@ func (a *API) getDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, deliveryJSON(delivery))
+}
+
+func (a *API) observeEvent(result string) {
+	if a.metrics != nil {
+		a.metrics.ObserveEvent(result)
+	}
+}
+
+func eventResultForError(err error) string {
+	switch {
+	case errors.Is(err, events.ErrIdempotencyConflict):
+		return "conflict"
+	case errors.Is(err, events.ErrInvalidEventType), errors.Is(err, events.ErrInvalidPayload),
+		errors.Is(err, events.ErrInvalidIdempotencyKey):
+		return "invalid"
+	default:
+		return "error"
+	}
 }
 
 func pageResponse(key string, responses []map[string]any, cursor events.Cursor, hasMore bool) map[string]any {

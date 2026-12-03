@@ -9,6 +9,10 @@ import (
 
 	"github.com/aliwert/relay-forge/internal/outbound"
 	"github.com/aliwert/relay-forge/internal/signing"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type Decrypter interface {
@@ -40,7 +44,16 @@ func NewExecutor(decrypter Decrypter, signer Signer, sender Sender, finalizer Fi
 }
 
 func (e *Executor) Process(ctx context.Context, claim Claim) error {
+	ctx, span := otel.Tracer("relayforge/delivery").Start(ctx, "delivery.send",
+		trace.WithAttributes(
+			attribute.String("delivery.id", claim.DeliveryID),
+			attribute.String("event.id", claim.EventID),
+			attribute.Int("attempt.number", claim.AttemptNumber),
+		))
+	defer span.End()
+
 	if ctx.Err() != nil {
+		span.SetStatus(codes.Error, "context cancelled")
 		return ctx.Err()
 	}
 
@@ -67,6 +80,14 @@ func (e *Executor) Process(ctx context.Context, claim Claim) error {
 
 	outcome := Classify(result)
 	outcome.SecretVersion = claim.SigningSecretVersion
+	span.SetAttributes(
+		attribute.String("delivery.outcome", outcome.Outcome),
+		attribute.String("delivery.error_code", outcome.ErrorCode),
+		attribute.Int("http.status_code", outcome.StatusCode),
+	)
+	if outcome.Outcome == OutcomeFailure {
+		span.SetStatus(codes.Error, outcome.ErrorCode)
+	}
 	if err := e.finalizer.Finalize(ctx, claim.TenantID, claim.DeliveryID, claim.LeaseToken, claim.AttemptNumber, outcome); err != nil {
 		return fmt.Errorf("finalize attempt: %w", err)
 	}

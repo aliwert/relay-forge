@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 type Event struct {
@@ -50,6 +53,9 @@ func NewService(store Store, maxPayloadBytes int64) *Service {
 }
 
 func (s *Service) Ingest(ctx context.Context, tenantID, idempotencyKey, eventType string, data json.RawMessage) (IngestionResult, error) {
+	ctx, span := otel.Tracer("relayforge/events").Start(ctx, "events.ingest")
+	defer span.End()
+
 	if err := ValidateIdempotencyKey(idempotencyKey); err != nil {
 		return IngestionResult{}, err
 	}
@@ -68,6 +74,10 @@ func (s *Service) Ingest(ctx context.Context, tenantID, idempotencyKey, eventTyp
 	if err != nil {
 		return IngestionResult{}, fmt.Errorf("ingest event: %w", err)
 	}
+	span.SetAttributes(
+		attribute.String("event.id", result.EventID),
+		attribute.Int("deliveries.created", result.DeliveriesCreated),
+	)
 	return result, nil
 }
 

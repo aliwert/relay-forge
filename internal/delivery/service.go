@@ -61,15 +61,25 @@ type Store interface {
 	ListAttempts(ctx context.Context, tenantID, deliveryID string, cursor events.Cursor, limit int) ([]Attempt, bool, error)
 }
 
+type Metrics interface {
+	ObserveAttempt(state, errorCode string, duration time.Duration)
+	ObserveRetry(errorCode string)
+}
+
 type Service struct {
 	store      Store
 	maxExcerpt int64
 	policy     RetryPolicy
 	now        func() time.Time
+	metrics    Metrics
 }
 
-func NewService(store Store, maxExcerpt int64, policy RetryPolicy) *Service {
-	return &Service{store: store, maxExcerpt: maxExcerpt, policy: policy, now: time.Now}
+func NewService(store Store, maxExcerpt int64, policy RetryPolicy, metrics ...Metrics) *Service {
+	service := &Service{store: store, maxExcerpt: maxExcerpt, policy: policy, now: time.Now}
+	if len(metrics) > 0 {
+		service.metrics = metrics[0]
+	}
+	return service
 }
 
 func (s *Service) Claim(ctx context.Context, owner string, leaseDuration time.Duration, limit int) ([]Claim, error) {
@@ -90,6 +100,12 @@ func (s *Service) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken
 	}
 	if err := s.store.Finalize(ctx, tenantID, deliveryID, leaseToken, state, nextAttemptAt, outcome, s.now().UTC()); err != nil {
 		return fmt.Errorf("finalize delivery: %w", err)
+	}
+	if s.metrics != nil {
+		s.metrics.ObserveAttempt(state, outcome.ErrorCode, outcome.Duration)
+		if state == StateRetryWait {
+			s.metrics.ObserveRetry(outcome.ErrorCode)
+		}
 	}
 	return nil
 }

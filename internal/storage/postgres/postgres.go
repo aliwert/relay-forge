@@ -2,10 +2,12 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/aliwert/relay-forge/internal/config"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -46,6 +48,27 @@ func (db *DB) Ready(ctx context.Context) error {
 	defer cancel()
 	if err := db.pool.Ping(pingCtx); err != nil {
 		return fmt.Errorf("database unavailable: %w", err)
+	}
+	return db.probeSchema(pingCtx, "SELECT 1 FROM deliveries LIMIT 1")
+}
+
+func (db *DB) WorkerReady(ctx context.Context) error {
+	pingCtx, cancel := context.WithTimeout(ctx, db.pingTimeout)
+	defer cancel()
+	if err := db.pool.Ping(pingCtx); err != nil {
+		return fmt.Errorf("database unavailable: %w", err)
+	}
+	return db.probeSchema(pingCtx, `
+		SELECT 1 FROM deliveries
+		WHERE state IN ('pending', 'retry_wait', 'leased')
+		LIMIT 1`)
+}
+
+func (db *DB) probeSchema(ctx context.Context, query string) error {
+	var one int
+	err := db.pool.QueryRow(ctx, query).Scan(&one)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("database schema unavailable: %w", err)
 	}
 	return nil
 }
