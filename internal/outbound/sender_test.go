@@ -2,12 +2,44 @@ package outbound
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+type staticResolver struct {
+	address net.IP
+	calls   atomic.Int64
+}
+
+func (r *staticResolver) LookupIPAddr(context.Context, string) ([]net.IPAddr, error) {
+	r.calls.Add(1)
+	return []net.IPAddr{{IP: r.address}}, nil
+}
+
+func testSender(t *testing.T, server *httptest.Server, timeout time.Duration, maxExcerpt int64, resolver netpolicyResolver) *Sender {
+	t.Helper()
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse server URL: %v", err)
+	}
+	if resolver == nil {
+		resolver = &staticResolver{address: net.ParseIP("93.184.216.34")}
+	}
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, target.Host)
+	}
+	return NewSenderWithDeps(timeout, maxExcerpt, true, resolver, dial)
+}
+
+type netpolicyResolver interface {
+	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
+}
 
 func TestSenderOutcomes(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +67,8 @@ func TestSenderOutcomes(t *testing.T) {
 	}))
 	defer server.Close()
 
-	sender := NewSender(time.Second, 16)
+	sender := testSender(t, server, time.Second, 16, nil)
+	publicURL := "http://public.example"
 	tests := []struct {
 		path       string
 		statusCode int
@@ -44,12 +77,12 @@ func TestSenderOutcomes(t *testing.T) {
 	}{
 		{"/success", 200, "", "ok"},
 		{"/failure", 500, "", "err"},
-		{"/redirect", 302, "redirect", ""},
-		{"/large", 200, "response_too_large", strings.Repeat("x", 16)},
+		{"/redirect", 302, ErrorRedirect, ""},
+		{"/large", 200, ErrorResponseTooLarge, strings.Repeat("x", 16)},
 		{"/rate", 429, "", ""},
 	}
 	for _, test := range tests {
-		result, err := sender.Send(context.Background(), server.URL+test.path, []byte(`{}`), nil)
+		result, err := sender.Send(context.Background(), publicURL+test.path, []byte(`{}`), nil)
 		if err != nil {
 			t.Fatalf("Send(%s): %v", test.path, err)
 		}
@@ -64,22 +97,22 @@ func TestSenderOutcomes(t *testing.T) {
 		}
 	}
 
-	shortSender := NewSender(30*time.Millisecond, 16)
-	result, err := shortSender.Send(context.Background(), server.URL+"/slow", []byte(`{}`), nil)
+	shortSender := testSender(t, server, 30*time.Millisecond, 16, nil)
+	result, err := shortSender.Send(context.Background(), publicURL+"/slow", []byte(`{}`), nil)
 	if err != nil {
 		t.Fatalf("timeout Send: %v", err)
 	}
-	if result.ErrorCode != "timeout" {
+	if result.ErrorCode != ErrorTimeout {
 		t.Errorf("timeout error code = %q, want timeout", result.ErrorCode)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	result, err = sender.Send(ctx, server.URL+"/success", []byte(`{}`), nil)
+	result, err = sender.Send(ctx, publicURL+"/success", []byte(`{}`), nil)
 	if err != nil {
 		t.Fatalf("cancelled Send: %v", err)
 	}
-	if result.ErrorCode != "cancelled" {
+	if result.ErrorCode != ErrorCancelled {
 		t.Errorf("cancelled error code = %q, want cancelled", result.ErrorCode)
 	}
 }
