@@ -44,17 +44,20 @@ const (
 	DefaultWorkerPollInterval            = 250 * time.Millisecond
 	DefaultRetryBaseDelay                = time.Second
 	DefaultRetryMaxDelay                 = 60 * time.Second
+	DefaultEventsPerMinute               = 60
+	DefaultReplaysPerMinute              = 10
 )
 
 type Config struct {
-	Environment    string
-	Log            LogConfig
-	HTTP           HTTPConfig
-	Database       DatabaseConfig
-	Limits         Limits
-	Worker         WorkerConfig
-	Secrets        SecretsConfig
-	BootstrapToken string
+	Environment        string
+	AllowHTTPEndpoints bool
+	Log                LogConfig
+	HTTP               HTTPConfig
+	Database           DatabaseConfig
+	Limits             Limits
+	Worker             WorkerConfig
+	Secrets            SecretsConfig
+	BootstrapToken     string
 }
 
 type LogConfig struct {
@@ -88,6 +91,8 @@ type Limits struct {
 	MaxEndpointsPerTenant   int
 	RetryBaseDelay          time.Duration
 	RetryMaxDelay           time.Duration
+	EventsPerMinute         int
+	ReplaysPerMinute        int
 }
 
 type WorkerConfig struct {
@@ -192,6 +197,8 @@ func LoadFrom(environ []string) (Config, error) {
 			MaxEndpointsPerTenant:   DefaultMaxEndpointsPerTenant,
 			RetryBaseDelay:          DefaultRetryBaseDelay,
 			RetryMaxDelay:           DefaultRetryMaxDelay,
+			EventsPerMinute:         DefaultEventsPerMinute,
+			ReplaysPerMinute:        DefaultReplaysPerMinute,
 		},
 		Worker: WorkerConfig{
 			LeaseDuration: DefaultWorkerLeaseDuration,
@@ -200,6 +207,13 @@ func LoadFrom(environ []string) (Config, error) {
 	}
 
 	cfg.BootstrapToken = stringValue(values, "RELAYFORGE_BOOTSTRAP_TOKEN", "")
+	if raw, ok := values["RELAYFORGE_ALLOW_HTTP_ENDPOINTS"]; ok {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, errors.New("RELAYFORGE_ALLOW_HTTP_ENDPOINTS: invalid boolean")
+		}
+		cfg.AllowHTTPEndpoints = parsed
+	}
 	if raw, ok := values["RELAYFORGE_SECRET_ENCRYPTION_KEY"]; ok && strings.TrimSpace(raw) != "" {
 		decoded, err := base64.StdEncoding.DecodeString(raw)
 		if err != nil {
@@ -258,6 +272,12 @@ func LoadFrom(environ []string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.Limits.RetryMaxDelay, err = durationValue(values, "RELAYFORGE_RETRY_MAX_DELAY", cfg.Limits.RetryMaxDelay); err != nil {
+		return Config{}, err
+	}
+	if cfg.Limits.EventsPerMinute, err = intValue(values, "RELAYFORGE_EVENTS_PER_MINUTE", cfg.Limits.EventsPerMinute); err != nil {
+		return Config{}, err
+	}
+	if cfg.Limits.ReplaysPerMinute, err = intValue(values, "RELAYFORGE_REPLAYS_PER_MINUTE", cfg.Limits.ReplaysPerMinute); err != nil {
 		return Config{}, err
 	}
 	if cfg.Worker.LeaseDuration, err = durationValue(values, "RELAYFORGE_WORKER_LEASE_DURATION", cfg.Worker.LeaseDuration); err != nil {
@@ -360,6 +380,12 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.RetryMaxDelay < c.Limits.RetryBaseDelay {
 		return errors.New("RELAYFORGE_RETRY_MAX_DELAY: must be at least RELAYFORGE_RETRY_BASE_DELAY")
+	}
+	if c.Limits.EventsPerMinute < 1 {
+		return errors.New("RELAYFORGE_EVENTS_PER_MINUTE: must be at least 1")
+	}
+	if c.Limits.ReplaysPerMinute < 1 {
+		return errors.New("RELAYFORGE_REPLAYS_PER_MINUTE: must be at least 1")
 	}
 
 	if len(c.Secrets.EncryptionKey) != 0 && len(c.Secrets.EncryptionKey) != 32 {

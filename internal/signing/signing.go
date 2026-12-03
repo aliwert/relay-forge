@@ -12,11 +12,12 @@ import (
 )
 
 const (
-	TimestampHeader  = "X-RelayForge-Timestamp"
-	SignatureHeader  = "X-RelayForge-Signature"
-	EventIDHeader    = "X-RelayForge-Event-ID"
-	DeliveryIDHeader = "X-RelayForge-Delivery-ID"
-	signaturePrefix  = "v1="
+	TimestampHeader     = "X-RelayForge-Timestamp"
+	SignatureHeader     = "X-RelayForge-Signature"
+	EventIDHeader       = "X-RelayForge-Event-ID"
+	DeliveryIDHeader    = "X-RelayForge-Delivery-ID"
+	SecretVersionHeader = "X-RelayForge-Secret-Version"
+	signaturePrefix     = "v1="
 )
 
 var ErrInvalidSignature = errors.New("invalid signature")

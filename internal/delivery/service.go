@@ -17,6 +17,7 @@ type Claim struct {
 	Payload                 []byte
 	EndpointURL             string
 	SigningSecretCiphertext []byte
+	SigningSecretVersion    int
 	AttemptNumber           int
 	LeaseOwner              string
 	LeaseToken              string

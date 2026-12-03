@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/aliwert/relay-forge/internal/events"
+	"github.com/aliwert/relay-forge/internal/ratelimit"
 )
 
 func eventJSON(event events.Event, includePayload bool) map[string]any {
@@ -54,6 +55,16 @@ func (a *API) ingestEvent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	allowed, err := a.allowRateLimit(r.Context(), tenantID, ratelimit.BucketEvents, a.eventsPerMinute)
+	if err != nil {
+		internalError(a.logger, w, "check event rate limit", err)
+		return
+	}
+	if !allowed {
+		rateLimited(w)
+		return
+	}
+
 	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if idempotencyKey == "" {
 		writeError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key header is required.")

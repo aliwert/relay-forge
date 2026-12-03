@@ -55,6 +55,7 @@ func (e *Executor) Process(ctx context.Context, claim Claim) error {
 	headers.Set(signing.SignatureHeader, e.signer.Sign(secret, timestamp, claim.Payload))
 	headers.Set(signing.EventIDHeader, claim.EventID)
 	headers.Set(signing.DeliveryIDHeader, claim.DeliveryID)
+	headers.Set(signing.SecretVersionHeader, strconv.Itoa(claim.SigningSecretVersion))
 
 	result, err := e.sender.Send(ctx, claim.EndpointURL, claim.Payload, headers)
 	if err != nil {
@@ -65,6 +66,7 @@ func (e *Executor) Process(ctx context.Context, claim Claim) error {
 	}
 
 	outcome := Classify(result)
+	outcome.SecretVersion = claim.SigningSecretVersion
 	if err := e.finalizer.Finalize(ctx, claim.TenantID, claim.DeliveryID, claim.LeaseToken, claim.AttemptNumber, outcome); err != nil {
 		return fmt.Errorf("finalize attempt: %w", err)
 	}

@@ -141,6 +141,28 @@ func (a *API) patchEndpoint(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, endpointJSON(updated))
 }
 
+func (a *API) rotateEndpointSecret(w http.ResponseWriter, r *http.Request) {
+	tenantID, ok := a.tenantID(w, r)
+	if !ok {
+		return
+	}
+	id, ok := validPathID(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+
+	rotated, err := a.endpoints.RotateSecret(r.Context(), tenantID, id)
+	if err != nil {
+		a.endpointError(w, "rotate endpoint secret", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"endpoint_id":    id,
+		"version":        rotated.Version,
+		"signing_secret": rotated.Secret,
+	})
+}
+
 func (a *API) deleteEndpoint(w http.ResponseWriter, r *http.Request) {
 	tenantID, ok := a.tenantID(w, r)
 	if !ok {

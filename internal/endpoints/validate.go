@@ -27,6 +27,14 @@ var eventTypePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 var hostnamePattern = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
 
 func ValidateURL(raw string) (string, error) {
+	return validateURL(raw, false)
+}
+
+func ValidateURLWithScheme(raw string, allowHTTP bool) (string, error) {
+	return validateURL(raw, allowHTTP)
+}
+
+func validateURL(raw string, allowHTTP bool) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > maxURLLength {
 		return "", ErrInvalidURL
@@ -35,7 +43,15 @@ func ValidateURL(raw string) (string, error) {
 	if err != nil || parsed.Opaque != "" || parsed.User != nil || parsed.Fragment != "" {
 		return "", ErrInvalidURL
 	}
-	if !strings.EqualFold(parsed.Scheme, "https") {
+	expectedPort := "443"
+	switch strings.ToLower(parsed.Scheme) {
+	case "https":
+	case "http":
+		if !allowHTTP {
+			return "", ErrInvalidURL
+		}
+		expectedPort = "80"
+	default:
 		return "", ErrInvalidURL
 	}
 	hostname := parsed.Hostname()
@@ -45,7 +61,7 @@ func ValidateURL(raw string) (string, error) {
 	if !hostnamePattern.MatchString(hostname) || strings.Contains(hostname, "..") {
 		return "", ErrInvalidURL
 	}
-	if port := parsed.Port(); port != "" && port != "443" {
+	if port := parsed.Port(); port != "" && port != expectedPort {
 		return "", ErrInvalidURL
 	}
 	return parsed.String(), nil

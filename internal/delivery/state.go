@@ -24,16 +24,19 @@ const (
 	OutcomeSuccess = "success"
 	OutcomeFailure = "failure"
 
-	ErrorTimeout          = "timeout"
-	ErrorNetwork          = "network_error"
-	ErrorRateLimited      = "rate_limited"
-	ErrorRetryableStatus  = "retryable_status"
-	ErrorPermanentStatus  = "permanent_status"
-	ErrorRedirect         = "redirect"
-	ErrorResponseTooLarge = "response_too_large"
-	ErrorRead             = "read_error"
-	ErrorInvalidURL       = "invalid_url"
-	ErrorLeaseExpired     = "lease_expired"
+	ErrorTimeout            = "timeout"
+	ErrorNetwork            = "network_error"
+	ErrorRateLimited        = "rate_limited"
+	ErrorRetryableStatus    = "retryable_status"
+	ErrorPermanentStatus    = "permanent_status"
+	ErrorRedirect           = "redirect"
+	ErrorResponseTooLarge   = "response_too_large"
+	ErrorRead               = "read_error"
+	ErrorInvalidURL         = "invalid_url"
+	ErrorLeaseExpired       = "lease_expired"
+	ErrorBlockedDestination = "blocked_destination"
+	ErrorInvalidDestination = "invalid_destination"
+	ErrorResolutionFailed   = "resolution_failed"
 )
 
 type Outcome struct {
@@ -43,6 +46,7 @@ type Outcome struct {
 	ResponseExcerpt []byte
 	Duration        time.Duration
 	RetryAfter      time.Duration
+	SecretVersion   int
 }
 
 func ValidTransition(from, to string) bool {

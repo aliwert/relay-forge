@@ -32,6 +32,10 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+func rateLimited(w http.ResponseWriter) {
+	writeError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Rate limit exceeded.")
+}
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

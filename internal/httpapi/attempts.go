@@ -6,6 +6,7 @@ import (
 
 	"github.com/aliwert/relay-forge/internal/delivery"
 	"github.com/aliwert/relay-forge/internal/events"
+	"github.com/aliwert/relay-forge/internal/ratelimit"
 )
 
 func attemptJSON(attempt delivery.Attempt) map[string]any {
@@ -30,6 +31,16 @@ func (a *API) replayDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	deliveryID, ok := validPathID(w, r.PathValue("id"))
 	if !ok {
+		return
+	}
+
+	allowed, err := a.allowRateLimit(r.Context(), principal.TenantID, ratelimit.BucketReplays, a.replaysPerMinute)
+	if err != nil {
+		internalError(a.logger, w, "check replay rate limit", err)
+		return
+	}
+	if !allowed {
+		rateLimited(w)
 		return
 	}
 

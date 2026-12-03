@@ -25,6 +25,7 @@ type EndpointService interface {
 	Get(ctx context.Context, tenantID, id string) (endpoints.Endpoint, error)
 	Update(ctx context.Context, tenantID, id string, patch endpoints.PatchInput) (endpoints.Endpoint, error)
 	Delete(ctx context.Context, tenantID, id string) error
+	RotateSecret(ctx context.Context, tenantID, id string) (endpoints.RotatedSecret, error)
 }
 
 type EventService interface {
@@ -40,19 +41,32 @@ type AttemptService interface {
 	Replay(ctx context.Context, tenantID, deliveryID, replayedByKeyID string) (delivery.ReplayResult, error)
 }
 
-type API struct {
-	logger         *slog.Logger
-	tenants        TenantService
-	keys           *auth.Service
-	endpoints      EndpointService
-	events         EventService
-	attempts       AttemptService
-	bootstrapToken string
-	maxBodyBytes   int64
+type RateLimiter interface {
+	Allow(ctx context.Context, tenantID, bucket string, limit int) (bool, error)
 }
 
-func NewAPI(logger *slog.Logger, tenantService TenantService, keys *auth.Service, endpointService EndpointService, eventService EventService, attemptService AttemptService, bootstrapToken string, maxBodyBytes int64) *API {
-	return &API{
+type APIOptions struct {
+	Limiter          RateLimiter
+	EventsPerMinute  int
+	ReplaysPerMinute int
+}
+
+type API struct {
+	logger           *slog.Logger
+	tenants          TenantService
+	keys             *auth.Service
+	endpoints        EndpointService
+	events           EventService
+	attempts         AttemptService
+	bootstrapToken   string
+	maxBodyBytes     int64
+	limiter          RateLimiter
+	eventsPerMinute  int
+	replaysPerMinute int
+}
+
+func NewAPI(logger *slog.Logger, tenantService TenantService, keys *auth.Service, endpointService EndpointService, eventService EventService, attemptService AttemptService, bootstrapToken string, maxBodyBytes int64, options ...APIOptions) *API {
+	api := &API{
 		logger:         logger,
 		tenants:        tenantService,
 		keys:           keys,
@@ -62,6 +76,12 @@ func NewAPI(logger *slog.Logger, tenantService TenantService, keys *auth.Service
 		bootstrapToken: bootstrapToken,
 		maxBodyBytes:   maxBodyBytes,
 	}
+	if len(options) > 0 {
+		api.limiter = options[0].Limiter
+		api.eventsPerMinute = options[0].EventsPerMinute
+		api.replaysPerMinute = options[0].ReplaysPerMinute
+	}
+	return api
 }
 
 func (a *API) Handler() http.Handler {
@@ -75,6 +95,7 @@ func (a *API) Handler() http.Handler {
 	protected.HandleFunc("GET /v1/endpoints", a.listEndpoints)
 	protected.HandleFunc("GET /v1/endpoints/{id}", a.getEndpoint)
 	protected.HandleFunc("PATCH /v1/endpoints/{id}", a.patchEndpoint)
+	protected.HandleFunc("POST /v1/endpoints/{id}/rotate-secret", a.rotateEndpointSecret)
 	protected.HandleFunc("DELETE /v1/endpoints/{id}", a.deleteEndpoint)
 	protected.HandleFunc("POST /v1/events", a.ingestEvent)
 	protected.HandleFunc("GET /v1/events", a.listEvents)
@@ -125,6 +146,13 @@ func (a *API) tenantID(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	return principal.TenantID, true
+}
+
+func (a *API) allowRateLimit(ctx context.Context, tenantID, bucket string, limit int) (bool, error) {
+	if a.limiter == nil || limit < 1 {
+		return true, nil
+	}
+	return a.limiter.Allow(ctx, tenantID, bucket, limit)
 }
 
 func (a *API) authorizeBootstrap(w http.ResponseWriter, r *http.Request) bool {

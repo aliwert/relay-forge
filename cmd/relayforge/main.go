@@ -19,6 +19,7 @@ import (
 	"github.com/aliwert/relay-forge/internal/httpapi"
 	"github.com/aliwert/relay-forge/internal/observability"
 	"github.com/aliwert/relay-forge/internal/outbound"
+	"github.com/aliwert/relay-forge/internal/ratelimit"
 	"github.com/aliwert/relay-forge/internal/signing"
 	"github.com/aliwert/relay-forge/internal/storage/postgres"
 	"github.com/aliwert/relay-forge/internal/tenants"
@@ -85,7 +86,8 @@ func run(args []string) error {
 	store := postgres.NewStore(db.Pool())
 	keys := auth.NewService(store)
 	tenantService := tenants.NewService(store)
-	endpointService := endpoints.NewService(store, box, cfg.Limits.MaxEndpointsPerTenant)
+	endpointService := endpoints.NewService(store, box, cfg.Limits.MaxEndpointsPerTenant,
+		endpoints.ValidationConfig{AllowHTTP: cfg.AllowHTTPEndpoints})
 	eventService := events.NewService(store, cfg.Limits.MaxEventBodyBytes)
 	retryPolicy := delivery.NewRetryPolicy(cfg.Limits.RetryBaseDelay, cfg.Limits.RetryMaxDelay, cfg.Limits.MaxAttempts)
 	deliveryService := delivery.NewService(store, cfg.Limits.MaxResponseExcerptBytes, retryPolicy)
@@ -95,7 +97,7 @@ func run(args []string) error {
 		if err != nil {
 			return fmt.Errorf("generate worker id: %w", err)
 		}
-		sender := outbound.NewSender(cfg.Limits.OutboundTimeout, cfg.Limits.MaxResponseExcerptBytes)
+		sender := outbound.NewSender(cfg.Limits.OutboundTimeout, cfg.Limits.MaxResponseExcerptBytes, cfg.AllowHTTPEndpoints)
 		executor := delivery.NewExecutor(box, signing.Func(signing.Sign), sender, deliveryService)
 		w, err := worker.New(deliveryService, deliveryService, executor, logger, owner, cfg.Limits.WorkerConcurrency,
 			cfg.Worker.LeaseDuration, cfg.Worker.PollInterval, cfg.HTTP.ShutdownTimeout)
@@ -106,8 +108,13 @@ func run(args []string) error {
 		return w.Run(ctx)
 	}
 
+	rateLimiter := ratelimit.NewService(store)
 	api := httpapi.NewAPI(logger, tenantService, keys, endpointService, eventService, deliveryService,
-		cfg.BootstrapToken, cfg.Limits.MaxEventBodyBytes)
+		cfg.BootstrapToken, cfg.Limits.MaxEventBodyBytes, httpapi.APIOptions{
+			Limiter:          rateLimiter,
+			EventsPerMinute:  cfg.Limits.EventsPerMinute,
+			ReplaysPerMinute: cfg.Limits.ReplaysPerMinute,
+		})
 
 	server := httpapi.NewServer(cfg.HTTP, logger, db, api.Handler())
 	return server.Run(ctx)
