@@ -46,6 +46,7 @@ func TestLoadFromOverrides(t *testing.T) {
 		databaseURL(),
 		"RELAYFORGE_ENV=production",
 		"RELAYFORGE_BOOTSTRAP_TOKEN=test-bootstrap-token",
+		"RELAYFORGE_METRICS_TOKEN=test-metrics-token",
 		"RELAYFORGE_LOG_LEVEL=warn",
 		"RELAYFORGE_LOG_FORMAT=text",
 		"RELAYFORGE_HTTP_ADDR=127.0.0.1:9090",

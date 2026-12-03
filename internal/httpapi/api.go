@@ -45,8 +45,13 @@ type RateLimiter interface {
 	Allow(ctx context.Context, tenantID, bucket string, limit int) (bool, error)
 }
 
+type EventMetrics interface {
+	ObserveEvent(result string)
+}
+
 type APIOptions struct {
 	Limiter          RateLimiter
+	Metrics          EventMetrics
 	EventsPerMinute  int
 	ReplaysPerMinute int
 }
@@ -61,6 +66,7 @@ type API struct {
 	bootstrapToken   string
 	maxBodyBytes     int64
 	limiter          RateLimiter
+	metrics          EventMetrics
 	eventsPerMinute  int
 	replaysPerMinute int
 }
@@ -78,6 +84,7 @@ func NewAPI(logger *slog.Logger, tenantService TenantService, keys *auth.Service
 	}
 	if len(options) > 0 {
 		api.limiter = options[0].Limiter
+		api.metrics = options[0].Metrics
 		api.eventsPerMinute = options[0].EventsPerMinute
 		api.replaysPerMinute = options[0].ReplaysPerMinute
 	}

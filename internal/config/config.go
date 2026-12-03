@@ -46,11 +46,15 @@ const (
 	DefaultRetryMaxDelay                 = 60 * time.Second
 	DefaultEventsPerMinute               = 60
 	DefaultReplaysPerMinute              = 10
+	DefaultWorkerHTTPAddr                = ":8081"
 )
 
 type Config struct {
 	Environment        string
 	AllowHTTPEndpoints bool
+	MetricsEnabled     bool
+	TracingEnabled     bool
+	MetricsToken       string
 	Log                LogConfig
 	HTTP               HTTPConfig
 	Database           DatabaseConfig
@@ -98,6 +102,7 @@ type Limits struct {
 type WorkerConfig struct {
 	LeaseDuration time.Duration
 	PollInterval  time.Duration
+	HTTPAddr      string
 }
 
 type SecretsConfig struct {
@@ -203,16 +208,22 @@ func LoadFrom(environ []string) (Config, error) {
 		Worker: WorkerConfig{
 			LeaseDuration: DefaultWorkerLeaseDuration,
 			PollInterval:  DefaultWorkerPollInterval,
+			HTTPAddr:      DefaultWorkerHTTPAddr,
 		},
+		MetricsEnabled: true,
 	}
 
+	var err error
 	cfg.BootstrapToken = stringValue(values, "RELAYFORGE_BOOTSTRAP_TOKEN", "")
-	if raw, ok := values["RELAYFORGE_ALLOW_HTTP_ENDPOINTS"]; ok {
-		parsed, err := strconv.ParseBool(raw)
-		if err != nil {
-			return Config{}, errors.New("RELAYFORGE_ALLOW_HTTP_ENDPOINTS: invalid boolean")
-		}
-		cfg.AllowHTTPEndpoints = parsed
+	cfg.MetricsToken = stringValue(values, "RELAYFORGE_METRICS_TOKEN", "")
+	if cfg.AllowHTTPEndpoints, err = boolValue(values, "RELAYFORGE_ALLOW_HTTP_ENDPOINTS", cfg.AllowHTTPEndpoints); err != nil {
+		return Config{}, err
+	}
+	if cfg.MetricsEnabled, err = boolValue(values, "RELAYFORGE_METRICS_ENABLED", cfg.MetricsEnabled); err != nil {
+		return Config{}, err
+	}
+	if cfg.TracingEnabled, err = boolValue(values, "RELAYFORGE_TRACING_ENABLED", cfg.TracingEnabled); err != nil {
+		return Config{}, err
 	}
 	if raw, ok := values["RELAYFORGE_SECRET_ENCRYPTION_KEY"]; ok && strings.TrimSpace(raw) != "" {
 		decoded, err := base64.StdEncoding.DecodeString(raw)
@@ -222,7 +233,6 @@ func LoadFrom(environ []string) (Config, error) {
 		cfg.Secrets.EncryptionKey = decoded
 	}
 
-	var err error
 	if cfg.HTTP.ReadHeaderTimeout, err = durationValue(values, "RELAYFORGE_HTTP_READ_HEADER_TIMEOUT", cfg.HTTP.ReadHeaderTimeout); err != nil {
 		return Config{}, err
 	}
@@ -286,6 +296,7 @@ func LoadFrom(environ []string) (Config, error) {
 	if cfg.Worker.PollInterval, err = durationValue(values, "RELAYFORGE_WORKER_POLL_INTERVAL", cfg.Worker.PollInterval); err != nil {
 		return Config{}, err
 	}
+	cfg.Worker.HTTPAddr = stringValue(values, "RELAYFORGE_WORKER_HTTP_ADDR", cfg.Worker.HTTPAddr)
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -318,6 +329,14 @@ func (c Config) Validate() error {
 	portNumber, err := strconv.Atoi(port)
 	if err != nil || portNumber < 1 || portNumber > 65535 {
 		return fmt.Errorf("RELAYFORGE_HTTP_ADDR: invalid port %q", port)
+	}
+	_, workerPort, err := net.SplitHostPort(c.Worker.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("RELAYFORGE_WORKER_HTTP_ADDR: invalid address %q: %w", c.Worker.HTTPAddr, err)
+	}
+	workerPortNumber, err := strconv.Atoi(workerPort)
+	if err != nil || workerPortNumber < 1 || workerPortNumber > 65535 {
+		return fmt.Errorf("RELAYFORGE_WORKER_HTTP_ADDR: invalid port %q", workerPort)
 	}
 
 	positive := []struct {
@@ -394,6 +413,9 @@ func (c Config) Validate() error {
 	if c.Environment == EnvProduction && strings.TrimSpace(c.BootstrapToken) == "" {
 		return errors.New("RELAYFORGE_BOOTSTRAP_TOKEN: required in production")
 	}
+	if c.Environment == EnvProduction && c.MetricsEnabled && strings.TrimSpace(c.MetricsToken) == "" {
+		return errors.New("RELAYFORGE_METRICS_TOKEN: required in production when metrics are enabled")
+	}
 	return nil
 }
 
@@ -402,6 +424,18 @@ func stringValue(values map[string]string, key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func boolValue(values map[string]string, key string, fallback bool) (bool, error) {
+	raw, ok := values[key]
+	if !ok {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s: invalid boolean: %w", key, err)
+	}
+	return parsed, nil
 }
 
 func durationValue(values map[string]string, key string, fallback time.Duration) (time.Duration, error) {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/aliwert/relay-forge/internal/auth"
 	"github.com/aliwert/relay-forge/internal/build"
@@ -54,6 +55,16 @@ func run(args []string) error {
 		return fmt.Errorf("create logger: %w", err)
 	}
 
+	shutdownTracing, err := observability.ConfigureTracing(cfg.TracingEnabled, "relayforge", mode, os.Stdout)
+	if err != nil {
+		return fmt.Errorf("configure tracing: %w", err)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdownTracing(shutdownCtx)
+	}()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -84,13 +95,18 @@ func run(args []string) error {
 	}
 
 	store := postgres.NewStore(db.Pool())
+	var metrics *observability.Metrics
+	if cfg.MetricsEnabled {
+		metrics = observability.NewMetrics()
+		metrics.RegisterQueueCollector(store, cfg.HTTP.ReadinessTimeout)
+	}
 	keys := auth.NewService(store)
 	tenantService := tenants.NewService(store)
 	endpointService := endpoints.NewService(store, box, cfg.Limits.MaxEndpointsPerTenant,
 		endpoints.ValidationConfig{AllowHTTP: cfg.AllowHTTPEndpoints})
 	eventService := events.NewService(store, cfg.Limits.MaxEventBodyBytes)
 	retryPolicy := delivery.NewRetryPolicy(cfg.Limits.RetryBaseDelay, cfg.Limits.RetryMaxDelay, cfg.Limits.MaxAttempts)
-	deliveryService := delivery.NewService(store, cfg.Limits.MaxResponseExcerptBytes, retryPolicy)
+	deliveryService := delivery.NewService(store, cfg.Limits.MaxResponseExcerptBytes, retryPolicy, metrics)
 
 	if mode == modeWorker {
 		owner, err := newOwner()
@@ -100,23 +116,46 @@ func run(args []string) error {
 		sender := outbound.NewSender(cfg.Limits.OutboundTimeout, cfg.Limits.MaxResponseExcerptBytes, cfg.AllowHTTPEndpoints)
 		executor := delivery.NewExecutor(box, signing.Func(signing.Sign), sender, deliveryService)
 		w, err := worker.New(deliveryService, deliveryService, executor, logger, owner, cfg.Limits.WorkerConcurrency,
-			cfg.Worker.LeaseDuration, cfg.Worker.PollInterval, cfg.HTTP.ShutdownTimeout)
+			cfg.Worker.LeaseDuration, cfg.Worker.PollInterval, cfg.HTTP.ShutdownTimeout, metrics)
 		if err != nil {
 			return fmt.Errorf("create worker: %w", err)
 		}
+		workerHTTP := cfg.HTTP
+		workerHTTP.Addr = cfg.Worker.HTTPAddr
+		healthServer := httpapi.NewServerWithOptions(workerHTTP, logger,
+			httpapi.ReadinessFunc(db.WorkerReady), httpapi.ServerOptions{
+				Metrics: metrics, MetricsToken: cfg.MetricsToken, Mode: mode,
+			})
+
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		errs := make(chan error, 2)
+		go func() { errs <- w.Run(runCtx) }()
+		go func() { errs <- healthServer.Run(runCtx) }()
+
 		logger.Info("starting delivery worker", "worker_id", owner, "concurrency", cfg.Limits.WorkerConcurrency)
-		return w.Run(ctx)
+		var firstErr error
+		for i := 0; i < 2; i++ {
+			if err := <-errs; err != nil && firstErr == nil {
+				firstErr = err
+				cancel()
+			}
+		}
+		return firstErr
 	}
 
 	rateLimiter := ratelimit.NewService(store)
 	api := httpapi.NewAPI(logger, tenantService, keys, endpointService, eventService, deliveryService,
 		cfg.BootstrapToken, cfg.Limits.MaxEventBodyBytes, httpapi.APIOptions{
 			Limiter:          rateLimiter,
+			Metrics:          metrics,
 			EventsPerMinute:  cfg.Limits.EventsPerMinute,
 			ReplaysPerMinute: cfg.Limits.ReplaysPerMinute,
 		})
 
-	server := httpapi.NewServer(cfg.HTTP, logger, db, api.Handler())
+	server := httpapi.NewServerWithOptions(cfg.HTTP, logger, db, httpapi.ServerOptions{
+		Metrics: metrics, MetricsToken: cfg.MetricsToken, Mode: mode,
+	}, api.Handler())
 	return server.Run(ctx)
 }
 
