@@ -61,7 +61,7 @@ func TestIntegrationM4ReplayRoute(t *testing.T) {
 	keys := auth.NewService(store)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	api := NewAPI(logger, tenantService, keys, endpoints.NewService(store, box, 10), eventService,
+	api := NewAPI(logger, tenantService, keys, endpoints.NewService(store, box, 10, endpoints.ValidationConfig{Resolver: publicResolver{}}), eventService,
 		deliveryService, "bootstrap-test-token", 64*1024)
 	server := httptest.NewServer(observability.RequestLogging(logger)(api.Handler()))
 	defer server.Close()

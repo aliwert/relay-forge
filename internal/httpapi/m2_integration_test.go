@@ -62,7 +62,7 @@ func TestIntegrationM2EventRoutes(t *testing.T) {
 	bootstrap := "bootstrap-test-token"
 	maxBody := int64(1024)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	api := NewAPI(logger, tenants.NewService(store), keys, endpoints.NewService(store, box, 10),
+	api := NewAPI(logger, tenants.NewService(store), keys, endpoints.NewService(store, box, 10, endpoints.ValidationConfig{Resolver: publicResolver{}}),
 		events.NewService(store, maxBody),
 		delivery.NewService(store, 4096, delivery.NewRetryPolicy(time.Second, time.Minute, 12)), bootstrap, maxBody)
 	server := httptest.NewServer(observability.RequestLogging(logger)(api.Handler()))

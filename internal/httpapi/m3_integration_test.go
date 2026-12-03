@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -99,14 +100,15 @@ func TestIntegrationM3AttemptHistory(t *testing.T) {
 		t.Fatalf("Encrypt: %v", err)
 	}
 	now := time.Now().UTC()
-	for _, endpointURL := range []string{receiver.URL + "/ok", receiver.URL + "/fail"} {
+	for _, endpointURL := range []string{"http://public.example/ok", "http://public.example/fail"} {
 		if _, err := store.CreateEndpoint(ctx, endpoints.Endpoint{
-			TenantID:   tenantA.ID,
-			URL:        endpointURL,
-			EventTypes: []string{"invoice.paid"},
-			Status:     endpoints.StatusActive,
-			CreatedAt:  now,
-			UpdatedAt:  now,
+			TenantID:             tenantA.ID,
+			URL:                  endpointURL,
+			EventTypes:           []string{"invoice.paid"},
+			Status:               endpoints.StatusActive,
+			SigningSecretVersion: 1,
+			CreatedAt:            now,
+			UpdatedAt:            now,
 		}, ciphertext); err != nil {
 			t.Fatalf("create endpoint: %v", err)
 		}
@@ -116,7 +118,11 @@ func TestIntegrationM3AttemptHistory(t *testing.T) {
 		t.Fatalf("ingest event: %v", err)
 	}
 
-	sender := outbound.NewSender(5*time.Second, 4096)
+	receiverTarget, _ := url.Parse(receiver.URL)
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, receiverTarget.Host)
+	}
+	sender := outbound.NewSenderWithDeps(5*time.Second, 4096, true, publicResolver{}, dial)
 	executor := delivery.NewExecutor(box, signing.Func(signing.Sign), sender, deliveryService)
 	claims, err := deliveryService.Claim(ctx, "test-worker", 30*time.Second, 10)
 	if err != nil || len(claims) != 2 {
@@ -139,7 +145,7 @@ func TestIntegrationM3AttemptHistory(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	api := NewAPI(logger, tenantService, keys, endpoints.NewService(store, box, 10), eventService,
+	api := NewAPI(logger, tenantService, keys, endpoints.NewService(store, box, 10, endpoints.ValidationConfig{Resolver: publicResolver{}}), eventService,
 		deliveryService, "bootstrap-test-token", 64*1024)
 	server := httptest.NewServer(observability.RequestLogging(logger)(api.Handler()))
 	defer server.Close()
