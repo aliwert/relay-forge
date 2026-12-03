@@ -13,7 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-func (s *Store) Ingest(ctx context.Context, tenantID, eventType, idempotencyKey string, requestHash, payload []byte, now time.Time) (events.IngestionResult, error) {
+func (s *Store) Ingest(ctx context.Context, tenantID, eventType, idempotencyKey string, requestHash, payload []byte, now time.Time) (result events.IngestionResult, err error) {
+	ctx, span := startDBSpan(ctx, "db.ingest_event")
+	defer func() { endDBSpan(span, err) }()
+
 	tenantUUID, err := parseUUID(tenantID)
 	if err != nil {
 		return events.IngestionResult{}, fmt.Errorf("invalid tenant id: %w", err)
@@ -36,7 +39,7 @@ func (s *Store) Ingest(ctx context.Context, tenantID, eventType, idempotencyKey 
 	if errors.Is(err, pgx.ErrNoRows) {
 		var existingID pgtype.UUID
 		var storedHash []byte
-		err := tx.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			SELECT id, request_hash FROM events
 			WHERE tenant_id = $1 AND idempotency_key = $2`, tenantUUID, idempotencyKey).
 			Scan(&existingID, &storedHash)

@@ -49,7 +49,7 @@ func TestLoadBootstrapTokenInProduction(t *testing.T) {
 		t.Errorf("error = %v, want missing bootstrap token error", err)
 	}
 
-	cfg, err := LoadFrom([]string{databaseURL(), "RELAYFORGE_ENV=production", "RELAYFORGE_BOOTSTRAP_TOKEN=local-test-token"})
+	cfg, err := LoadFrom([]string{databaseURL(), "RELAYFORGE_ENV=production", "RELAYFORGE_BOOTSTRAP_TOKEN=local-test-token", "RELAYFORGE_METRICS_TOKEN=local-metrics-token"})
 	if err != nil {
 		t.Fatalf("LoadFrom with token: %v", err)
 	}

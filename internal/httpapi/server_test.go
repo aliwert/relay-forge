@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aliwert/relay-forge/internal/config"
+	"github.com/aliwert/relay-forge/internal/observability"
 )
 
 func testServer(readiness Readiness) *Server {
@@ -157,5 +158,61 @@ func assertHealthBody(t *testing.T, body, want string) {
 	}
 	if payload.Status != want {
 		t.Errorf("status = %q, want %q", payload.Status, want)
+	}
+}
+
+func TestHealthIncludesMode(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	server := NewServerWithOptions(testConfig(), logger,
+		ReadinessFunc(func(context.Context) error { return nil }), ServerOptions{Mode: "api"})
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/live", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("live status = %d", recorder.Code)
+	}
+	assertHealthBody(t, recorder.Body.String(), "ok")
+	if !strings.Contains(recorder.Body.String(), "api") {
+		t.Errorf("health body missing mode: %s", recorder.Body.String())
+	}
+}
+
+func TestMetricsEndpointRequiresTokenAndHidesSecrets(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	metrics := observability.NewMetrics()
+	metrics.ObserveEvent("accepted")
+	server := NewServerWithOptions(testConfig(), logger,
+		ReadinessFunc(func(context.Context) error { return nil }),
+		ServerOptions{Metrics: metrics, MetricsToken: "metrics-secret-value", Mode: "api"})
+
+	unauthorized := httptest.NewRecorder()
+	server.Handler().ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized metrics status = %d", unauthorized.Code)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	request.Header.Set("Authorization", "Bearer metrics-secret-value")
+	authorized := httptest.NewRecorder()
+	server.Handler().ServeHTTP(authorized, request)
+	if authorized.Code != http.StatusOK {
+		t.Fatalf("authorized metrics status = %d", authorized.Code)
+	}
+	if !strings.Contains(authorized.Body.String(), "relayforge_events_ingested_total") {
+		t.Errorf("scrape missing event metric: %s", authorized.Body.String())
+	}
+	if strings.Contains(authorized.Body.String(), "metrics-secret-value") {
+		t.Errorf("metrics scrape leaked token: %s", authorized.Body.String())
+	}
+}
+
+func testConfig() config.HTTPConfig {
+	return config.HTTPConfig{
+		Addr:              "127.0.0.1:0",
+		ReadHeaderTimeout: time.Second,
+		ReadTimeout:       time.Second,
+		WriteTimeout:      time.Second,
+		IdleTimeout:       time.Second,
+		ShutdownTimeout:   time.Second,
+		ReadinessTimeout:  time.Second,
 	}
 }

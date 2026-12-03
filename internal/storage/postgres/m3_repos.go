@@ -13,7 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-func (s *Store) ClaimDue(ctx context.Context, owner string, leaseDuration time.Duration, now time.Time, limit int) ([]delivery.Claim, error) {
+func (s *Store) ClaimDue(ctx context.Context, owner string, leaseDuration time.Duration, now time.Time, limit int) (claims []delivery.Claim, err error) {
+	ctx, span := startDBSpan(ctx, "db.claim_due")
+	defer func() { endDBSpan(span, err) }()
+
 	if limit < 1 {
 		return nil, nil
 	}
@@ -53,7 +56,7 @@ func (s *Store) ClaimDue(ctx context.Context, owner string, leaseDuration time.D
 	}
 
 	expiresAt := now.Add(leaseDuration)
-	claims := make([]delivery.Claim, 0, len(ids))
+	claims = make([]delivery.Claim, 0, len(ids))
 	for _, id := range ids {
 		claim, ok, err := s.claimOne(ctx, tx, id, owner, now, expiresAt)
 		if err != nil {
@@ -122,7 +125,10 @@ func (s *Store) claimOne(ctx context.Context, tx pgx.Tx, id pgtype.UUID, owner s
 	return claim, true, nil
 }
 
-func (s *Store) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken, state string, nextAttemptAt time.Time, outcome delivery.Outcome, now time.Time) error {
+func (s *Store) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken, state string, nextAttemptAt time.Time, outcome delivery.Outcome, now time.Time) (err error) {
+	ctx, span := startDBSpan(ctx, "db.finalize_delivery")
+	defer func() { endDBSpan(span, err) }()
+
 	tenantUUID, err := parseUUID(tenantID)
 	if err != nil {
 		return delivery.ErrStaleLease
