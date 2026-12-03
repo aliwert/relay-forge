@@ -52,7 +52,7 @@ func TestIntegrationM4RetryRecoveryAndReplay(t *testing.T) {
 	}
 	store := NewStore(db.Pool())
 	tenantService := tenants.NewService(store)
-	endpointService := endpoints.NewService(store, box, 10)
+	endpointService := endpoints.NewService(store, box, 10, endpoints.ValidationConfig{Resolver: publicResolver{}})
 	eventService := events.NewService(store, 256*1024)
 	policy := delivery.NewRetryPolicy(time.Second, 60*time.Second, 3)
 	policy.Random = func() float64 { return 0.5 }

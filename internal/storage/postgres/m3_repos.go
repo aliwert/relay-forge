@@ -103,11 +103,11 @@ func (s *Store) claimOne(ctx context.Context, tx pgx.Tx, id pgtype.UUID, owner s
 
 	var payload string
 	err = tx.QueryRow(ctx, `
-		SELECT e.event_type, e.payload::text, ep.url, ep.signing_secret_ciphertext
+		SELECT e.event_type, e.payload::text, ep.url, ep.signing_secret_ciphertext, ep.signing_secret_version
 		FROM events e
 		JOIN endpoints ep ON ep.tenant_id = e.tenant_id AND ep.id = $2
 		WHERE e.id = $1 AND e.tenant_id = $3`, eventID, endpointID, tenantID).
-		Scan(&claim.EventType, &payload, &claim.EndpointURL, &claim.SigningSecretCiphertext)
+		Scan(&claim.EventType, &payload, &claim.EndpointURL, &claim.SigningSecretCiphertext, &claim.SigningSecretVersion)
 	if err != nil {
 		return delivery.Claim{}, false, fmt.Errorf("load delivery payload: %w", err)
 	}
@@ -172,11 +172,13 @@ func (s *Store) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken, 
 		    status_code = $5,
 		    duration_ms = $6,
 		    error_code = $7,
-		    response_excerpt = $8
+		    response_excerpt = $8,
+		    secret_version = $9
 		WHERE delivery_id = $1::uuid AND lease_token = $2::uuid AND finished_at IS NULL`,
 		deliveryUUID, tokenUUID, now, outcome.Outcome,
 		nullableInt(outcome.StatusCode), maxDurationMS(outcome.Duration),
-		nullableString(outcome.ErrorCode), nullableString(string(outcome.ResponseExcerpt)))
+		nullableString(outcome.ErrorCode), nullableString(string(outcome.ResponseExcerpt)),
+		nullableInt(outcome.SecretVersion))
 	if err != nil {
 		return fmt.Errorf("finalize attempt row: %w", err)
 	}

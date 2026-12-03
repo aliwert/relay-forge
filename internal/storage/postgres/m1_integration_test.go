@@ -43,7 +43,7 @@ func TestIntegrationM1TenantsKeysAndEndpoints(t *testing.T) {
 	store := NewStore(db.Pool())
 	tenantService := tenants.NewService(store)
 	keyService := auth.NewService(store)
-	endpointService := endpoints.NewService(store, box, 10)
+	endpointService := endpoints.NewService(store, box, 10, endpoints.ValidationConfig{Resolver: publicResolver{}})
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	tenantA, keyA, err := tenantService.Create(ctx, "m1-tenant-a-"+suffix)

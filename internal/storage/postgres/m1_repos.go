@@ -174,18 +174,37 @@ func (s *Store) CreateEndpoint(ctx context.Context, endpoint endpoints.Endpoint,
 	if err != nil {
 		return endpoints.Endpoint{}, fmt.Errorf("invalid tenant id: %w", err)
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return endpoints.Endpoint{}, fmt.Errorf("begin create endpoint: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+	}()
+
 	var id pgtype.UUID
-	err = s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO endpoints (
 			id, tenant_id, url, description, event_types,
-			signing_secret_ciphertext, status, created_at, updated_at)
+			signing_secret_ciphertext, signing_secret_version, status, created_at, updated_at)
 		VALUES (
-			gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $7)
+			gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $8)
 		RETURNING id`, tenantUUID, endpoint.URL, endpoint.Description, endpoint.EventTypes,
-		ciphertext, endpoint.Status, endpoint.CreatedAt).Scan(&id)
+		ciphertext, endpoint.SigningSecretVersion, endpoint.Status, endpoint.CreatedAt).Scan(&id)
 	if err != nil {
 		return endpoints.Endpoint{}, fmt.Errorf("insert endpoint: %w", err)
 	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO endpoint_secrets (id, tenant_id, endpoint_id, version, ciphertext, status, created_at)
+		VALUES (gen_random_uuid(), $1, $2, $3, $4, 'active', $5)`,
+		tenantUUID, id, endpoint.SigningSecretVersion, ciphertext, endpoint.CreatedAt); err != nil {
+		return endpoints.Endpoint{}, fmt.Errorf("insert endpoint secret: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return endpoints.Endpoint{}, fmt.Errorf("commit create endpoint: %w", err)
+	}
+
 	endpoint.ID = id.String()
 	return endpoint, nil
 }
@@ -196,7 +215,7 @@ func (s *Store) ListEndpoints(ctx context.Context, tenantID string) ([]endpoints
 		return nil, fmt.Errorf("invalid tenant id: %w", err)
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, tenant_id, url, COALESCE(description, ''), event_types, status, created_at, updated_at
+		SELECT id, tenant_id, url, COALESCE(description, ''), event_types, status, signing_secret_version, created_at, updated_at
 		FROM endpoints
 		WHERE tenant_id = $1 AND deleted_at IS NULL
 		ORDER BY created_at DESC`, tenantUUID)
@@ -229,7 +248,7 @@ func (s *Store) GetEndpoint(ctx context.Context, tenantID, id string) (endpoints
 		return endpoints.Endpoint{}, endpoints.ErrNotFound
 	}
 	endpoint, err := scanEndpoint(s.pool.QueryRow(ctx, `
-		SELECT id, tenant_id, url, COALESCE(description, ''), event_types, status, created_at, updated_at
+		SELECT id, tenant_id, url, COALESCE(description, ''), event_types, status, signing_secret_version, created_at, updated_at
 		FROM endpoints
 		WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`, endpointUUID, tenantUUID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -278,7 +297,7 @@ func (s *Store) UpdateEndpoint(ctx context.Context, tenantID, id string, patch e
 			status = COALESCE($7::text, status),
 			updated_at = $8
 		WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
-		RETURNING id, tenant_id, url, COALESCE(description, ''), event_types, status, created_at, updated_at`,
+		RETURNING id, tenant_id, url, COALESCE(description, ''), event_types, status, signing_secret_version, created_at, updated_at`,
 		endpointUUID, tenantUUID, url, clearDescription, description, eventTypes, status, now))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return endpoints.Endpoint{}, endpoints.ErrNotFound
@@ -325,7 +344,8 @@ func scanEndpoint(row scanner) (endpoints.Endpoint, error) {
 	var endpoint endpoints.Endpoint
 	var id, tenantID pgtype.UUID
 	err := row.Scan(&id, &tenantID, &endpoint.URL, &endpoint.Description,
-		&endpoint.EventTypes, &endpoint.Status, &endpoint.CreatedAt, &endpoint.UpdatedAt)
+		&endpoint.EventTypes, &endpoint.Status, &endpoint.SigningSecretVersion,
+		&endpoint.CreatedAt, &endpoint.UpdatedAt)
 	if err != nil {
 		return endpoints.Endpoint{}, err
 	}

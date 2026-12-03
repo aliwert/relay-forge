@@ -51,7 +51,7 @@ func TestIntegrationM3ClaimsLeasesAndAttempts(t *testing.T) {
 	}
 	store := NewStore(db.Pool())
 	tenantService := tenants.NewService(store)
-	endpointService := endpoints.NewService(store, box, 10)
+	endpointService := endpoints.NewService(store, box, 10, endpoints.ValidationConfig{Resolver: publicResolver{}})
 	eventService := events.NewService(store, 256*1024)
 	deliveryService := delivery.NewService(store, 4096, delivery.NewRetryPolicy(time.Second, time.Minute, 12))
 
