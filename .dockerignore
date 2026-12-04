@@ -1,0 +1,11 @@
+.git
+.DS_Store
+.env
+*.md
+docs/
+deploy/production/
+tests/
+**/*_test.go
+coverage.out
+relayforge
+bin/

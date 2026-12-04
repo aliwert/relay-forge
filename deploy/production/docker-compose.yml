@@ -1,0 +1,109 @@
+name: relayforge-production
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: relayforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: relayforge
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relayforge -d relayforge"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - relayforge
+
+  migrate:
+    build:
+      context: ../..
+      args:
+        VERSION: ${VERSION:-dev}
+        COMMIT: ${COMMIT:-unknown}
+        BUILD_TIME: ${BUILD_TIME:-unknown}
+    image: relayforge:${VERSION:-dev}
+    command: ["migrate"]
+    environment: &relayforge_env
+      RELAYFORGE_ENV: production
+      RELAYFORGE_DATABASE_URL: ${RELAYFORGE_DATABASE_URL:?set RELAYFORGE_DATABASE_URL}
+      RELAYFORGE_LOG_LEVEL: info
+      RELAYFORGE_LOG_FORMAT: json
+      RELAYFORGE_SECRET_ENCRYPTION_KEY: ${RELAYFORGE_SECRET_ENCRYPTION_KEY:?set RELAYFORGE_SECRET_ENCRYPTION_KEY}
+      RELAYFORGE_BOOTSTRAP_TOKEN: ${RELAYFORGE_BOOTSTRAP_TOKEN:?set RELAYFORGE_BOOTSTRAP_TOKEN}
+      RELAYFORGE_METRICS_TOKEN: ${RELAYFORGE_METRICS_TOKEN:?set RELAYFORGE_METRICS_TOKEN}
+      RELAYFORGE_ALLOW_HTTP_ENDPOINTS: "false"
+      RELAYFORGE_TRACING_ENABLED: ${RELAYFORGE_TRACING_ENABLED:-false}
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - relayforge
+
+  api:
+    image: relayforge:${VERSION:-dev}
+    command: ["api"]
+    environment: *relayforge_env
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8080/health/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - relayforge
+
+  worker:
+    image: relayforge:${VERSION:-dev}
+    command: ["worker"]
+    environment: *relayforge_env
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8081/health/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - relayforge
+
+volumes:
+  pgdata:
+
+networks:
+  relayforge:
+    driver: bridge
