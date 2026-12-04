@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/aliwert/relay-forge/internal/auth"
 	"github.com/aliwert/relay-forge/internal/endpoints"
+	"github.com/aliwert/relay-forge/internal/events"
 	"github.com/aliwert/relay-forge/internal/tenants"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -209,18 +211,30 @@ func (s *Store) CreateEndpoint(ctx context.Context, endpoint endpoints.Endpoint,
 	return endpoint, nil
 }
 
-func (s *Store) ListEndpoints(ctx context.Context, tenantID string) ([]endpoints.Endpoint, error) {
+func (s *Store) ListEndpoints(ctx context.Context, tenantID string, cursor events.Cursor, limit int) ([]endpoints.Endpoint, bool, error) {
 	tenantUUID, err := parseUUID(tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("invalid tenant id: %w", err)
+		return nil, false, fmt.Errorf("invalid tenant id: %w", err)
 	}
-	rows, err := s.pool.Query(ctx, `
+	query := `
 		SELECT id, tenant_id, url, COALESCE(description, ''), event_types, status, signing_secret_version, created_at, updated_at
 		FROM endpoints
-		WHERE tenant_id = $1 AND deleted_at IS NULL
-		ORDER BY created_at DESC`, tenantUUID)
+		WHERE tenant_id = $1 AND deleted_at IS NULL`
+	args := []any{tenantUUID}
+	if cursor.ID != "" {
+		cursorUUID, err := parseUUID(cursor.ID)
+		if err != nil {
+			return nil, false, events.ErrInvalidCursor
+		}
+		args = append(args, cursor.CreatedAt, cursorUUID)
+		query += ` AND (created_at, id) < ($2::timestamptz, $3::uuid)`
+	}
+	args = append(args, limit+1)
+	query += ` ORDER BY created_at DESC, id DESC LIMIT $` + strconv.Itoa(len(args))
+
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("query endpoints: %w", err)
+		return nil, false, fmt.Errorf("query endpoints: %w", err)
 	}
 	defer rows.Close()
 
@@ -228,14 +242,17 @@ func (s *Store) ListEndpoints(ctx context.Context, tenantID string) ([]endpoints
 	for rows.Next() {
 		endpoint, err := scanEndpoint(rows)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		result = append(result, endpoint)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read endpoints: %w", err)
+		return nil, false, fmt.Errorf("read endpoints: %w", err)
 	}
-	return result, nil
+	if len(result) > limit {
+		return result[:limit], true, nil
+	}
+	return result, false, nil
 }
 
 func (s *Store) GetEndpoint(ctx context.Context, tenantID, id string) (endpoints.Endpoint, error) {

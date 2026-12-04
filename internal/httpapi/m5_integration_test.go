@@ -163,7 +163,7 @@ func TestIntegrationM5RotationAndRateLimit(t *testing.T) {
 		t.Errorf("attempt = %q/%d, want success/1", outcome, version)
 	}
 
-	eventReq := func(token string) m1Response {
+	eventReq := func(token, idempotencyKey string) m1Response {
 		req, err := http.NewRequest(http.MethodPost, server.URL+"/v1/events",
 			strings.NewReader(`{"type":"invoice.paid","data":{"n":1}}`))
 		if err != nil {
@@ -171,7 +171,7 @@ func TestIntegrationM5RotationAndRateLimit(t *testing.T) {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Idempotency-Key", "m5-rate-key")
+		req.Header.Set("Idempotency-Key", idempotencyKey)
 		response, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("post event: %v", err)
@@ -187,12 +187,16 @@ func TestIntegrationM5RotationAndRateLimit(t *testing.T) {
 		}
 		return result
 	}
-	first := eventReq(keyA)
-	second := eventReq(keyA)
-	if first.status != http.StatusAccepted || second.status != http.StatusTooManyRequests {
-		t.Errorf("rate limit statuses = %d/%d, want 202/429", first.status, second.status)
+	first := eventReq(keyA, "m5-rate-key")
+	replay := eventReq(keyA, "m5-rate-key")
+	overLimit := eventReq(keyA, "m5-rate-key-2")
+	if first.status != http.StatusAccepted || replay.status != http.StatusAccepted {
+		t.Errorf("idempotent replay statuses = %d/%d, want 202/202", first.status, replay.status)
 	}
-	otherTenant := eventReq(keyB)
+	if overLimit.status != http.StatusTooManyRequests {
+		t.Errorf("over-limit status = %d, want 429", overLimit.status)
+	}
+	otherTenant := eventReq(keyB, "m5-other-tenant-key")
 	if otherTenant.status != http.StatusAccepted {
 		t.Errorf("tenant B should have its own bucket, got %d", otherTenant.status)
 	}

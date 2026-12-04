@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/aliwert/relay-forge/internal/events"
 	"github.com/aliwert/relay-forge/internal/netpolicy"
 )
 
@@ -64,7 +65,7 @@ type PatchInput struct {
 
 type Store interface {
 	CreateEndpoint(ctx context.Context, endpoint Endpoint, ciphertext []byte) (Endpoint, error)
-	ListEndpoints(ctx context.Context, tenantID string) ([]Endpoint, error)
+	ListEndpoints(ctx context.Context, tenantID string, cursor events.Cursor, limit int) ([]Endpoint, bool, error)
 	GetEndpoint(ctx context.Context, tenantID, id string) (Endpoint, error)
 	UpdateEndpoint(ctx context.Context, tenantID, id string, patch PatchInput, now time.Time) (Endpoint, error)
 	DeleteEndpoint(ctx context.Context, tenantID, id string, now time.Time) (bool, error)
@@ -138,12 +139,12 @@ func (s *Service) Create(ctx context.Context, tenantID string, input CreateInput
 	return CreatedEndpoint{Endpoint: created, SigningSecret: secret}, nil
 }
 
-func (s *Service) List(ctx context.Context, tenantID string) ([]Endpoint, error) {
-	endpoints, err := s.store.ListEndpoints(ctx, tenantID)
+func (s *Service) List(ctx context.Context, tenantID string, cursor events.Cursor, limit int) ([]Endpoint, bool, error) {
+	endpoints, hasMore, err := s.store.ListEndpoints(ctx, tenantID, cursor, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list endpoints: %w", err)
+		return nil, false, fmt.Errorf("list endpoints: %w", err)
 	}
-	return endpoints, nil
+	return endpoints, hasMore, nil
 }
 
 func (s *Service) Get(ctx context.Context, tenantID, id string) (Endpoint, error) {

@@ -89,7 +89,18 @@ func (w *Worker) Run(ctx context.Context) error {
 
 	slots := make(chan struct{}, w.concurrency)
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	defer func() {
+		cancelWork()
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(w.shutdownGrace):
+		}
+	}()
 
 	ticker := time.NewTicker(w.pollInterval)
 	defer ticker.Stop()

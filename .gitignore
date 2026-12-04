@@ -2,5 +2,9 @@
 .vscode/
 .DS_Store
 .env
+bin/
 
 *.md
+
+!docs/
+!docs/*.md

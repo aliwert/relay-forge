@@ -24,6 +24,10 @@ func (m *mockStore) Ingest(_ context.Context, _, _, _ string, requestHash, paylo
 	return m.result, m.err
 }
 
+func (m *mockStore) FindByIdempotencyKey(context.Context, string, string, []byte) (IngestionResult, bool, error) {
+	return IngestionResult{}, false, nil
+}
+
 func (m *mockStore) GetEvent(context.Context, string, string) (Event, error) {
 	return Event{}, ErrNotFound
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/aliwert/relay-forge/internal/auth"
 	"github.com/aliwert/relay-forge/internal/config"
 	"github.com/aliwert/relay-forge/internal/endpoints"
+	"github.com/aliwert/relay-forge/internal/events"
 	"github.com/aliwert/relay-forge/internal/tenants"
 )
 
@@ -101,7 +102,7 @@ func TestIntegrationM1TenantsKeysAndEndpoints(t *testing.T) {
 	if _, err := endpointService.Get(ctx, tenantB.ID, created.ID); !errors.Is(err, endpoints.ErrNotFound) {
 		t.Errorf("cross-tenant get error = %v, want ErrNotFound", err)
 	}
-	fromB, err := endpointService.List(ctx, tenantB.ID)
+	fromB, _, err := endpointService.List(ctx, tenantB.ID, events.Cursor{}, 20)
 	if err != nil || len(fromB) != 0 {
 		t.Errorf("tenant B list = %d endpoints, %v; want empty", len(fromB), err)
 	}

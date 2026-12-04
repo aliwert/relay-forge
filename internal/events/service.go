@@ -37,6 +37,7 @@ type IngestionResult struct {
 
 type Store interface {
 	Ingest(ctx context.Context, tenantID, eventType, idempotencyKey string, requestHash, payload []byte, now time.Time) (IngestionResult, error)
+	FindByIdempotencyKey(ctx context.Context, tenantID, idempotencyKey string, requestHash []byte) (IngestionResult, bool, error)
 	GetEvent(ctx context.Context, tenantID, id string) (Event, error)
 	ListEvents(ctx context.Context, tenantID string, cursor Cursor, limit int) ([]Event, bool, error)
 	GetDelivery(ctx context.Context, tenantID, id string) (Delivery, error)
@@ -59,13 +60,7 @@ func (s *Service) Ingest(ctx context.Context, tenantID, idempotencyKey, eventTyp
 	if err := ValidateIdempotencyKey(idempotencyKey); err != nil {
 		return IngestionResult{}, err
 	}
-	if err := ValidateEventType(eventType); err != nil {
-		return IngestionResult{}, err
-	}
-	if int64(len(data)) > s.maxPayloadBytes {
-		return IngestionResult{}, ErrInvalidPayload
-	}
-	canonicalData, err := Canonicalize(data)
+	canonicalData, err := s.canonical(eventType, data)
 	if err != nil {
 		return IngestionResult{}, err
 	}
@@ -79,6 +74,31 @@ func (s *Service) Ingest(ctx context.Context, tenantID, idempotencyKey, eventTyp
 		attribute.Int("deliveries.created", result.DeliveriesCreated),
 	)
 	return result, nil
+}
+
+func (s *Service) Lookup(ctx context.Context, tenantID, idempotencyKey, eventType string, data json.RawMessage) (IngestionResult, bool, error) {
+	if err := ValidateIdempotencyKey(idempotencyKey); err != nil {
+		return IngestionResult{}, false, err
+	}
+	canonicalData, err := s.canonical(eventType, data)
+	if err != nil {
+		return IngestionResult{}, false, err
+	}
+	result, found, err := s.store.FindByIdempotencyKey(ctx, tenantID, idempotencyKey, HashCanonical(eventType, canonicalData))
+	if err != nil {
+		return IngestionResult{}, false, fmt.Errorf("lookup event: %w", err)
+	}
+	return result, found, nil
+}
+
+func (s *Service) canonical(eventType string, data json.RawMessage) (json.RawMessage, error) {
+	if err := ValidateEventType(eventType); err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > s.maxPayloadBytes {
+		return nil, ErrInvalidPayload
+	}
+	return Canonicalize(data)
 }
 
 func (s *Service) GetEvent(ctx context.Context, tenantID, id string) (Event, error) {

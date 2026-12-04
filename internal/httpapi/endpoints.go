@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/aliwert/relay-forge/internal/endpoints"
+	"github.com/aliwert/relay-forge/internal/events"
 )
 
 func endpointJSON(endpoint endpoints.Endpoint) map[string]any {
@@ -73,8 +74,13 @@ func (a *API) listEndpoints(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	cursor, limit, err := parsePagination(r)
+	if err != nil {
+		a.eventError(w, "parse pagination", err)
+		return
+	}
 
-	items, err := a.endpoints.List(r.Context(), tenantID)
+	items, hasMore, err := a.endpoints.List(r.Context(), tenantID, cursor, limit)
 	if err != nil {
 		a.endpointError(w, "list endpoints", err)
 		return
@@ -83,7 +89,12 @@ func (a *API) listEndpoints(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		responses = append(responses, endpointJSON(item))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"endpoints": responses})
+	var next events.Cursor
+	if hasMore && len(items) > 0 {
+		last := items[len(items)-1]
+		next = events.Cursor{CreatedAt: last.CreatedAt, ID: last.ID}
+	}
+	writeJSON(w, http.StatusOK, pageResponse("endpoints", responses, next, hasMore))
 }
 
 func (a *API) getEndpoint(w http.ResponseWriter, r *http.Request) {

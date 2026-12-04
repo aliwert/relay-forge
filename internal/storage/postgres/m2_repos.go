@@ -87,6 +87,34 @@ func (s *Store) Ingest(ctx context.Context, tenantID, eventType, idempotencyKey 
 	return events.IngestionResult{EventID: eventID.String(), DeliveriesCreated: int(tag.RowsAffected())}, nil
 }
 
+func (s *Store) FindByIdempotencyKey(ctx context.Context, tenantID, idempotencyKey string, requestHash []byte) (events.IngestionResult, bool, error) {
+	tenantUUID, err := parseUUID(tenantID)
+	if err != nil {
+		return events.IngestionResult{}, false, fmt.Errorf("invalid tenant id: %w", err)
+	}
+
+	var eventID pgtype.UUID
+	var storedHash []byte
+	var count int
+	err = s.pool.QueryRow(ctx, `
+		SELECT id, request_hash,
+		       (SELECT count(*)::int FROM deliveries d
+		        WHERE d.tenant_id = e.tenant_id AND d.event_id = e.id)
+		FROM events e
+		WHERE e.tenant_id = $1 AND e.idempotency_key = $2`, tenantUUID, idempotencyKey).
+		Scan(&eventID, &storedHash, &count)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return events.IngestionResult{}, false, nil
+	}
+	if err != nil {
+		return events.IngestionResult{}, false, fmt.Errorf("find idempotent event: %w", err)
+	}
+	if !bytes.Equal(storedHash, requestHash) {
+		return events.IngestionResult{}, false, events.ErrIdempotencyConflict
+	}
+	return events.IngestionResult{EventID: eventID.String(), DeliveriesCreated: count, Replayed: true}, true, nil
+}
+
 func (s *Store) GetEvent(ctx context.Context, tenantID, id string) (events.Event, error) {
 	tenantUUID, err := parseUUID(tenantID)
 	if err != nil {

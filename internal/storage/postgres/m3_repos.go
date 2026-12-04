@@ -189,7 +189,7 @@ func (s *Store) Finalize(ctx context.Context, tenantID, deliveryID, leaseToken, 
 		return fmt.Errorf("finalize attempt row: %w", err)
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("attempt row not found for lease %s", leaseToken)
+		return errors.New("attempt row not found for current lease")
 	}
 
 	if err := tx.Commit(ctx); err != nil {

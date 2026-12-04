@@ -56,17 +56,6 @@ func (a *API) ingestEvent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	allowed, err := a.allowRateLimit(r.Context(), tenantID, ratelimit.BucketEvents, a.eventsPerMinute)
-	if err != nil {
-		internalError(a.logger, w, "check event rate limit", err)
-		return
-	}
-	if !allowed {
-		a.observeEvent("rate_limited")
-		rateLimited(w)
-		return
-	}
-
 	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if idempotencyKey == "" {
 		writeError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key header is required.")
@@ -81,12 +70,38 @@ func (a *API) ingestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	replayed, found, err := a.events.Lookup(r.Context(), tenantID, idempotencyKey, input.Type, input.Data)
+	if err != nil {
+		a.observeEvent(eventResultForError(err))
+		a.eventError(w, "lookup event", err)
+		return
+	}
+	if found {
+		a.writeEventAccepted(w, r, replayed)
+		return
+	}
+
+	allowed, err := a.allowRateLimit(r.Context(), tenantID, ratelimit.BucketEvents, a.eventsPerMinute)
+	if err != nil {
+		internalError(a.logger, w, "check event rate limit", err)
+		return
+	}
+	if !allowed {
+		a.observeEvent("rate_limited")
+		rateLimited(w)
+		return
+	}
+
 	result, err := a.events.Ingest(r.Context(), tenantID, idempotencyKey, input.Type, input.Data)
 	if err != nil {
 		a.observeEvent(eventResultForError(err))
 		a.eventError(w, "ingest event", err)
 		return
 	}
+	a.writeEventAccepted(w, r, result)
+}
+
+func (a *API) writeEventAccepted(w http.ResponseWriter, r *http.Request, result events.IngestionResult) {
 	resultName := "accepted"
 	if result.Replayed {
 		resultName = "replayed"

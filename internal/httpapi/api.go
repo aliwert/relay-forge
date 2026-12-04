@@ -21,7 +21,7 @@ type TenantService interface {
 
 type EndpointService interface {
 	Create(ctx context.Context, tenantID string, input endpoints.CreateInput) (endpoints.CreatedEndpoint, error)
-	List(ctx context.Context, tenantID string) ([]endpoints.Endpoint, error)
+	List(ctx context.Context, tenantID string, cursor events.Cursor, limit int) ([]endpoints.Endpoint, bool, error)
 	Get(ctx context.Context, tenantID, id string) (endpoints.Endpoint, error)
 	Update(ctx context.Context, tenantID, id string, patch endpoints.PatchInput) (endpoints.Endpoint, error)
 	Delete(ctx context.Context, tenantID, id string) error
@@ -30,6 +30,7 @@ type EndpointService interface {
 
 type EventService interface {
 	Ingest(ctx context.Context, tenantID, idempotencyKey, eventType string, data json.RawMessage) (events.IngestionResult, error)
+	Lookup(ctx context.Context, tenantID, idempotencyKey, eventType string, data json.RawMessage) (events.IngestionResult, bool, error)
 	GetEvent(ctx context.Context, tenantID, id string) (events.Event, error)
 	ListEvents(ctx context.Context, tenantID string, cursor events.Cursor, limit int) ([]events.Event, bool, error)
 	GetDelivery(ctx context.Context, tenantID, id string) (events.Delivery, error)

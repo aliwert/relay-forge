@@ -205,6 +205,17 @@ func TestMetricsEndpointRequiresTokenAndHidesSecrets(t *testing.T) {
 	}
 }
 
+func TestSuccessResponsesAreNotCacheable(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeJSON(recorder, http.StatusCreated, map[string]string{"signing_secret": "shown-once"})
+	if recorder.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("cache-control = %q, want no-store", recorder.Header().Get("Cache-Control"))
+	}
+	if strings.Contains(recorder.Body.String(), "shown-once") == false {
+		t.Error("test response body unexpectedly empty")
+	}
+}
+
 func testConfig() config.HTTPConfig {
 	return config.HTTPConfig{
 		Addr:              "127.0.0.1:0",

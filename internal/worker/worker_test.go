@@ -159,3 +159,41 @@ func TestWorkerCancelsInFlightAfterGrace(t *testing.T) {
 		t.Fatal("Run did not shut down")
 	}
 }
+
+func TestWorkerShutdownIsHardBounded(t *testing.T) {
+	claimer := &stubClaimer{claim: func(context.Context, string, time.Duration, int) ([]delivery.Claim, error) {
+		return []delivery.Claim{{DeliveryID: "delivery-stuck"}}, nil
+	}}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	processor := &stubProcessor{process: func(context.Context, delivery.Claim) error {
+		started <- struct{}{}
+		<-release
+		return nil
+	}}
+
+	w, err := New(claimer, nil, processor, testLogger(), "owner", 1, time.Second, 5*time.Millisecond, 50*time.Millisecond)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("processor never started")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run exceeded the hard shutdown bound")
+	}
+	close(release)
+}

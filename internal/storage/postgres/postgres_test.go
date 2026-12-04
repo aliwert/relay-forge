@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,20 @@ func TestNewRejectsInvalidURL(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("New succeeded with invalid URL, want error")
+	}
+}
+
+func TestNewDoesNotEchoDatabasePassword(t *testing.T) {
+	_, err := New(context.Background(), config.DatabaseConfig{
+		URL:         "postgres://user:super-secret-value@localhost:not-a-port/db?sslmode=disable",
+		MaxConns:    2,
+		PingTimeout: time.Second,
+	})
+	if err == nil {
+		t.Fatal("New succeeded with invalid URL, want error")
+	}
+	if strings.Contains(err.Error(), "super-secret-value") {
+		t.Errorf("error leaked password: %v", err)
 	}
 }
 

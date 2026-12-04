@@ -32,6 +32,8 @@ jobs:
         with:
           go-version: "1.27.4"
           cache: true
+      - name: Verify modules
+        run: go mod verify
       - name: Check formatting
         shell: bash
         run: |
@@ -42,7 +44,37 @@ jobs:
           fi
       - name: Vet
         run: go vet ./...
+      - name: Test
+        run: go test -timeout 10m ./...
       - name: Test with race detector
-        run: go test -race ./...
-      - name: Build
-        run: go build ./...
+        run: go test -race -timeout 15m ./...
+      - name: Integration, migration and recovery tests
+        run: go test -timeout 10m -run 'TestIntegration|TestNewDoesNotEcho' ./...
+      - name: Load tests
+        run: RELAYFORGE_LOAD_TEST=1 go test -timeout 10m ./tests/load/...
+      - name: Build with release metadata
+        run: |
+          CGO_ENABLED=0 go build -trimpath \
+            -ldflags "-X github.com/aliwert/relay-forge/internal/build.Version=${GITHUB_REF_NAME} -X github.com/aliwert/relay-forge/internal/build.Commit=${GITHUB_SHA}" \
+            -o /tmp/relayforge ./cmd/relayforge
+          /tmp/relayforge version | grep -q 'commit='
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+          cache: true
+      - name: Vulnerability review
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build container image
+        run: docker build --build-arg VERSION=ci --build-arg COMMIT=${GITHUB_SHA} --build-arg BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ) -t relayforge:ci .
+      - name: Verify image metadata
+        run: docker run --rm relayforge:ci version | grep -q 'version=ci'

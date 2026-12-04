@@ -47,6 +47,18 @@ const (
 	DefaultEventsPerMinute               = 60
 	DefaultReplaysPerMinute              = 10
 	DefaultWorkerHTTPAddr                = ":8081"
+
+	maxEventBodyBytes       int64 = 16 << 20
+	maxResponseExcerptBytes int64 = 1 << 20
+	maxWorkerConcurrency          = 1024
+	maxEndpointsPerTenant         = 10000
+	maxDatabaseConns              = 1024
+	maxAttempts                   = 100
+	maxEventsPerMinute            = 1_000_000
+	maxReplaysPerMinute           = 100_000
+	maxOutboundTimeout            = 5 * time.Minute
+	maxLeaseDuration              = time.Hour
+	minPollInterval               = 10 * time.Millisecond
 )
 
 type Config struct {
@@ -407,6 +419,35 @@ func (c Config) Validate() error {
 		return errors.New("RELAYFORGE_REPLAYS_PER_MINUTE: must be at least 1")
 	}
 
+	upper := []struct {
+		name  string
+		value int64
+		max   int64
+	}{
+		{"RELAYFORGE_MAX_EVENT_BODY_BYTES", c.Limits.MaxEventBodyBytes, maxEventBodyBytes},
+		{"RELAYFORGE_MAX_RESPONSE_EXCERPT_BYTES", c.Limits.MaxResponseExcerptBytes, maxResponseExcerptBytes},
+		{"RELAYFORGE_WORKER_CONCURRENCY", int64(c.Limits.WorkerConcurrency), maxWorkerConcurrency},
+		{"RELAYFORGE_MAX_ENDPOINTS_PER_TENANT", int64(c.Limits.MaxEndpointsPerTenant), maxEndpointsPerTenant},
+		{"RELAYFORGE_DATABASE_MAX_CONNS", int64(c.Database.MaxConns), maxDatabaseConns},
+		{"RELAYFORGE_MAX_ATTEMPTS", int64(c.Limits.MaxAttempts), maxAttempts},
+		{"RELAYFORGE_EVENTS_PER_MINUTE", int64(c.Limits.EventsPerMinute), maxEventsPerMinute},
+		{"RELAYFORGE_REPLAYS_PER_MINUTE", int64(c.Limits.ReplaysPerMinute), maxReplaysPerMinute},
+	}
+	for _, field := range upper {
+		if field.value > field.max {
+			return fmt.Errorf("%s: exceeds maximum %d", field.name, field.max)
+		}
+	}
+	if c.Limits.OutboundTimeout > maxOutboundTimeout {
+		return fmt.Errorf("RELAYFORGE_OUTBOUND_TIMEOUT: exceeds maximum %s", maxOutboundTimeout)
+	}
+	if c.Worker.LeaseDuration > maxLeaseDuration {
+		return fmt.Errorf("RELAYFORGE_WORKER_LEASE_DURATION: exceeds maximum %s", maxLeaseDuration)
+	}
+	if c.Worker.PollInterval < minPollInterval {
+		return fmt.Errorf("RELAYFORGE_WORKER_POLL_INTERVAL: must be at least %s", minPollInterval)
+	}
+
 	if len(c.Secrets.EncryptionKey) != 0 && len(c.Secrets.EncryptionKey) != 32 {
 		return errors.New("RELAYFORGE_SECRET_ENCRYPTION_KEY: must decode to 32 bytes")
 	}
@@ -415,6 +456,9 @@ func (c Config) Validate() error {
 	}
 	if c.Environment == EnvProduction && c.MetricsEnabled && strings.TrimSpace(c.MetricsToken) == "" {
 		return errors.New("RELAYFORGE_METRICS_TOKEN: required in production when metrics are enabled")
+	}
+	if c.Environment == EnvProduction && c.AllowHTTPEndpoints {
+		return errors.New("RELAYFORGE_ALLOW_HTTP_ENDPOINTS: must be false in production")
 	}
 	return nil
 }
